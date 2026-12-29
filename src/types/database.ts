@@ -1,7 +1,6 @@
 export type AppRole = "student" | "admin";
 export type ExamStatus = "draft" | "published" | "archived";
 export type AttemptStatus = "in_progress" | "submitted" | "expired";
-export type EntitlementStatus = "active" | "expired" | "revoked";
 export type QuestionStatus = "draft" | "published" | "archived";
 
 export interface Profile {
@@ -35,7 +34,6 @@ export interface ExamPackage {
   title: string;
   description: string | null;
   duration_seconds: number;
-  is_free: boolean;
   status: ExamStatus;
   published_at: string | null;
   created_at: string;

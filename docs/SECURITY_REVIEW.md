@@ -1,63 +1,36 @@
-# Security Review & Production Readiness — Learning Hub
+# Security Review — LMS Internal
 
-**Last Updated:** 2026-12-27  
-**Review Scope:** Phases 0–7 static design & code review (no live runtime pentest executed yet).
+## Implemented controls
+- Server-side Supabase Auth verification on protected routes.
+- Admin/student role guards; role changes require admin authorization and audit.
+- RLS and ownership checks for profiles, attempts, answers, and results.
+- Answer keys and explanations are excluded from in-progress attempt question responses.
+- Exam time, expiry, final submission, and scoring are controlled by RPC/database.
+- Published package and scoring snapshots keep in-progress attempts consistent.
+- Private question-media bucket and access-checked signed URLs.
+- Admin question/package actions are audited without secrets.
+- Next.js responses set `nosniff`, deny framing, restrict referrer details, and disable unused camera/microphone/geolocation permissions.
+- App self-registration UI is closed; `/register` provides an internal-account notice, and Supabase public signups are disabled in project Auth settings.
+- Admin invitation is server-only, origin-checked, assigns a student role after the admin action, and records an audit event.
+- `20261227145328_internal_lms_access.sql` replaces entitlement gating with authenticated access to published packages and revokes access to the former empty commercial tables and webhook RPC.
+- `20261227145801_internal_account_approval.sql` prevents new Auth users from receiving `student` automatically and restricts published package/subject/topic visibility to users with an assigned role.
+- `20261227150617_remove_legacy_commercial_schema.sql` removes the inventoried empty commercial tables/types and retired webhook RPC. Verification confirmed the tables, enum types, and webhook RPC are absent.
+- `20261227152821_internal_rpc_role_guards.sql` requires an active internal role inside the attempt/question/answer/submit/result `SECURITY DEFINER` RPCs. The functions remain executable by `authenticated` because Next.js calls them with the user session; a read-only SQL simulation confirmed roleless authenticated calls are rejected.
+- `20261227153336_index_uncovered_foreign_keys.sql` adds leading-column indexes for the 12 foreign keys reported by Supabase Advisor. After applying it, the performance advisor no longer reports unindexed foreign keys. Its remaining unused-index findings are expected before the question bank and exam tables accumulate normal workload.
 
----
+## Required Supabase configuration
+- Keep public signups disabled in Supabase Auth and verify invited accounts complete the callback flow on the production origin.
+- Keep redirect allowlists limited to the local and approved internal deployment origins.
+- Provision only approved internal accounts and assign roles through trusted admin flows.
+- `SUPABASE_SECRET_KEY` is configured in the ignored local `.env.local`; it remains server-only and must not be copied into client configuration or Git.
 
-## 1. Security Controls Implemented
-
-| Control | Implementation |
-| --- | --- |
-| Server-side identity verification | All protected routes call `supabase.auth.getUser()` via `requireApiUser()` / `requireAdmin()`. |
-| Least-privilege RBAC | `student` and `admin` roles in `public.user_roles`; no self-update policy; `requireAdmin()` enforces admin routes. |
-| Answer key isolation | `question_answer_keys`, `questions`, `question_options`, and `exam_package_questions` are revoked from `anon`/`authenticated`. Learner RPC `get_attempt_questions` omits answer keys and explanations. |
-| RPC privilege hardening (`0007`) | `PUBLIC` and `anon` `EXECUTE` revoked on all `SECURITY DEFINER` and trigger functions; `can_access_package` revoked from `authenticated` to prevent probing other users' entitlements. |
-| Version snapshot immutability (`0007`) | `get_attempt_questions`, `save_exam_answer`, `submit_exam_attempt`, and `get_exam_result` read `exam_package_versions.question_snapshot` when `package_version_id` is set. |
-| Exam concurrency & expiry | `save_exam_answer` locks `exam_attempts` `FOR SHARE`; `submit_exam_attempt` locks `FOR UPDATE` and is idempotent; both enforce server-side `expires_at > now()`. |
-| Secret isolation | `SUPABASE_SECRET_KEY` and `MIDTRANS_SERVER_KEY` are only accessed through `getServerEnv()` with `typeof window !== "undefined"` guards. |
-| Payment integrity | Order amount/currency sourced exclusively from `public.products`; webhook checks SHA-512 signature (`timingSafeEqual`), exact integer-IDR amount, currency, idempotency key (including `fraud_status`), valid state transitions, and revokes entitlements on refund/chargeback. |
-| Audit logging | Admin question, subject, topic, and package mutations call `logAdminAction()` without sensitive payloads. |
-| CSRF & rate-limit helpers | Added `src/lib/security/origin.ts` and `src/lib/security/rate-limit.ts` (edge WAF recommended for distributed enforcement). |
-
----
-
-## 2. Static Audit Findings Fixed in Phase 7
-
-1. **Default `PUBLIC` RPC execution:** PostgreSQL grants `EXECUTE` to `PUBLIC` by default; `0007_production_hardening.sql` revokes `PUBLIC`/`anon` on all functions and revokes `authenticated` on `can_access_package`.
-2. **Live package edit affecting in-progress attempts:** `get_attempt_questions`, `save_exam_answer`, `submit_exam_attempt`, and `get_exam_result` previously read live `exam_package_questions`; updated in `0007` to use `exam_package_versions.question_snapshot` when present.
-3. **Concurrent save/submit race:** Added `FOR SHARE` row lock to `save_exam_answer` in `0007`.
-4. **Midtrans `gross_amount` rounding bug:** Replaced `Math.round(Number(...))` with strict regex/integer equality (`matchesExactIdrAmount`) so values like `"99000.49"` are rejected.
-5. **Midtrans `event_key` collision on `capture`:** Added `fraud_status` to `event_key` so `capture/challenge` → `capture/accept` is processed rather than dropped as duplicate.
-6. **Out-of-order payment webhook regression:** Added `canTransitionPaymentStatus()` so delayed `pending`/`expire` webhooks cannot downgrade `paid` or resurrect `refunded`/`chargeback`.
-
----
-
-## 3. Known Issues & Remaining Risks Register
-
-| Severity | Item | Mitigation / Action Required |
-| --- | --- | --- |
-| **High (Blocker)** | No runtime execution performed | Install Node.js 20.9+, run `npm install`, `npm run lint`, `npm run typecheck`, unit tests, and `npm run build`. |
-| **High (Blocker)** | Migrations `0001`–`0007` untested against live PostgreSQL | Apply sequentially in a disposable Supabase project and verify RLS with Student A, Student B, and Admin accounts. |
-| **Medium** | Distributed rate limiting not active | Configure Vercel Firewall / WAF rate-limit rules on `/login`, `/api/exams/*/start`, `/api/exams/*/answer`, `/api/exams/*/submit`, and `/api/payments/checkout`. |
-| **Medium** | Multi-step admin question option replacement is non-transactional | Wrap option/key replacement in a PostgreSQL RPC if concurrent admin edits become likely. |
-| **Medium** | `Origin` check helper not yet wired globally | Wire `isAllowedOrigin()` into cookie-authenticated mutation routes if cross-origin browser access becomes a concern. |
-| **Medium** | Midtrans Snap token creation not yet connected | Connect server-side Snap API call only after sandbox credentials are configured and tested. |
-| **Low** | Student exam-taking UI & result dashboard UI | Build frontend pages consuming `/api/exams/*` and `/api/results/*`. |
-| **Low** | `[id]` package match in `/api/exams/[id]/{questions,answer,submit}` | RPCs enforce ownership/question membership, but adding an explicit `attempt.package_id === id` check adds defense-in-depth. |
-
----
-
-## 4. Production Deployment Checklist
-
-- [ ] Node.js 20.9+ toolchain verified: `npm run lint`, `npm run typecheck`, unit tests, and `npm run build` all pass.
-- [ ] Migrations `0001_initial_schema.sql` through `0007_production_hardening.sql` applied to staging and production Supabase projects in order.
-- [ ] RLS & RPC isolation verified with two student users, one admin, and anonymous requests.
-- [ ] Concurrency tests run (duplicate save, duplicate submit, save during submit, save after expiry).
-- [ ] Load test performed at expected peak concurrent exam volume; Vercel region co-located with Supabase region.
-- [ ] Supabase Auth Site URL, redirect URLs, email verification, and password recovery templates configured for production domain.
-- [ ] Separate env vars configured in Vercel (Development / Preview / Production); zero secret keys prefixed with `NEXT_PUBLIC_`.
-- [ ] Midtrans sandbox end-to-end test passed (forged signature rejected, replay ignored, mismatch rejected, refund revokes entitlement) before enabling `MIDTRANS_IS_PRODUCTION=true`.
-- [ ] Vercel Firewall / WAF rate limiting and error monitoring/logging enabled.
-- [ ] Automated Supabase backups enabled and restore drill successfully verified.
-- [ ] Privacy policy and terms of service published before commercial launch.
+## Remaining risks / checks
+- Per-user in-process limits cover exam start, answer save, submit, admin invitation, and CSV import. They are best-effort within a warm function instance.
+- Run Node.js lint, typecheck, unit tests, integration/security/concurrency tests, and production build; Node/npm are not available on the current PATH.
+- Verify RLS with an admin and two internal users, including cross-user attempt/result access.
+- Configure Vercel WAF/edge rate limiting for login and exam mutations; in-process limits do not share state across serverless instances.
+- Verify backups and perform a restore drill.
+- Confirm no public or preview deployment is reachable by unapproved users.
+- Keep CSV source data and answer keys out of Git and frontend bundles.
+- Supabase's security advisor still reports leaked-password protection as disabled. The Auth provider dialog says this feature is available on Pro and above; no plan change was made. Enabling it can reject weak existing passwords at sign-in.
+- The advisor continues to flag authenticated-callable `SECURITY DEFINER` functions because the session-based application intentionally calls these RPCs. Role and attempt-ownership guards are enforced inside the functions; review again if the app's RPC access pattern changes.

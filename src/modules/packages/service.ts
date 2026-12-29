@@ -9,37 +9,19 @@ import type { CreatePackageInput, UpdatePackageInput } from "./schemas";
  * Uses the user-scoped Supabase client so RLS applies automatically.
  */
 export async function listPublishedPackagesForUser(
-  supabase: SupabaseClient,
-  userId: string
+  supabase: SupabaseClient
 ) {
   const { data: packages, error } = await supabase
     .from("exam_packages")
     .select(
-      "id, title, description, duration_seconds, is_free, show_explanation_after_submit, published_at"
+      "id, title, description, duration_seconds, show_explanation_after_submit, published_at"
     )
     .eq("status", "published")
     .order("published_at", { ascending: false });
 
   if (error) throw new ApiError("Failed to load exam packages", 500, "DB_ERROR");
 
-  const { data: entitlements, error: entErr } = await supabase
-    .from("package_entitlements")
-    .select("package_id, expires_at")
-    .eq("user_id", userId);
-
-  if (entErr) throw new ApiError("Failed to check entitlements", 500, "DB_ERROR");
-
-  const now = Date.now();
-  const activePackageIds = new Set(
-    (entitlements ?? [])
-      .filter((e) => !e.expires_at || new Date(e.expires_at).getTime() > now)
-      .map((e) => e.package_id)
-  );
-
-  return (packages ?? []).map((pkg) => ({
-    ...pkg,
-    has_access: pkg.is_free || activePackageIds.has(pkg.id),
-  }));
+  return packages ?? [];
 }
 
 export async function listAdminPackages(params: { page?: number; pageSize?: number } = {}) {
@@ -52,7 +34,7 @@ export async function listAdminPackages(params: { page?: number; pageSize?: numb
   const { data, error, count } = await admin
     .from("exam_packages")
     .select(
-      "id, title, description, duration_seconds, is_free, status, scoring_profile_id, current_version_id, show_explanation_after_submit, published_at, created_at",
+      "id, title, description, duration_seconds, status, scoring_profile_id, current_version_id, show_explanation_after_submit, published_at, created_at",
       { count: "exact" }
     )
     .order("created_at", { ascending: false })
@@ -60,6 +42,24 @@ export async function listAdminPackages(params: { page?: number; pageSize?: numb
 
   if (error) throw new ApiError("Failed to load packages", 500, "DB_ERROR");
   return { items: data ?? [], page, pageSize, total: count ?? 0 };
+}
+
+export async function getAdminPackage(packageId: string) {
+  const admin = createAdminClient();
+  const { data: pkg, error } = await admin
+    .from("exam_packages")
+    .select("id, title, description, duration_seconds, status, show_explanation_after_submit")
+    .eq("id", packageId)
+    .maybeSingle();
+  if (error) throw new ApiError("Failed to load package", 500, "DB_ERROR");
+  if (!pkg) throw new ApiError("Package not found", 404, "NOT_FOUND");
+  const { data: questions, error: questionsError } = await admin
+    .from("exam_package_questions")
+    .select("question_id, position")
+    .eq("package_id", packageId)
+    .order("position");
+  if (questionsError) throw new ApiError("Failed to load package questions", 500, "DB_ERROR");
+  return { ...pkg, questions: questions ?? [] };
 }
 
 async function assertAllQuestionsPublished(questionIds: string[]) {
@@ -124,9 +124,22 @@ async function createPackageVersionSnapshot(
   return version;
 }
 
+async function getBaselineScoringProfileId() {
+  const admin = createAdminClient();
+  const { data, error } = await admin
+    .from("scoring_profiles")
+    .select("id")
+    .eq("name", "Blueprint baseline")
+    .eq("version", 1)
+    .maybeSingle();
+  if (error) throw new ApiError("Failed to load baseline scoring profile", 500, "DB_ERROR");
+  return data?.id ?? null;
+}
+
 export async function createPackage(actorUserId: string, input: CreatePackageInput) {
   const admin = createAdminClient();
   const questions = input.questions ?? [];
+  const scoringProfileId = input.scoring_profile_id ?? await getBaselineScoringProfileId();
 
   if (input.status === "published") {
     await assertAllQuestionsPublished(questions.map((q) => q.question_id));
@@ -138,13 +151,12 @@ export async function createPackage(actorUserId: string, input: CreatePackageInp
       title: input.title,
       description: input.description ?? null,
       duration_seconds: input.duration_seconds,
-      is_free: input.is_free,
       show_explanation_after_submit: input.show_explanation_after_submit,
-      scoring_profile_id: input.scoring_profile_id ?? null,
+      scoring_profile_id: scoringProfileId,
       status: input.status,
       published_at: input.status === "published" ? new Date().toISOString() : null,
     })
-    .select("id, title, status, duration_seconds, is_free, published_at")
+    .select("id, title, status, duration_seconds, published_at")
     .single();
 
   if (pkgErr || !pkg) {
@@ -171,7 +183,7 @@ export async function createPackage(actorUserId: string, input: CreatePackageInp
       pkg.id,
       input.duration_seconds,
       input.show_explanation_after_submit,
-      input.scoring_profile_id ?? null,
+      scoringProfileId,
       questions
     );
     versionId = version.id;
@@ -216,7 +228,7 @@ export async function updatePackage(
   const nextScoringProfileId =
     input.scoring_profile_id !== undefined
       ? input.scoring_profile_id
-      : existing.scoring_profile_id;
+      : existing.scoring_profile_id ?? await getBaselineScoringProfileId();
 
   let composition = input.questions;
   if (!composition) {
@@ -259,11 +271,12 @@ export async function updatePackage(
   if (input.description !== undefined) updateFields.description = input.description;
   if (input.duration_seconds !== undefined)
     updateFields.duration_seconds = input.duration_seconds;
-  if (input.is_free !== undefined) updateFields.is_free = input.is_free;
   if (input.show_explanation_after_submit !== undefined)
     updateFields.show_explanation_after_submit = input.show_explanation_after_submit;
   if (input.scoring_profile_id !== undefined)
     updateFields.scoring_profile_id = input.scoring_profile_id;
+  else if (nextStatus === "published" && !existing.scoring_profile_id && nextScoringProfileId)
+    updateFields.scoring_profile_id = nextScoringProfileId;
   if (input.status !== undefined) updateFields.status = input.status;
   if (nextStatus === "published" && !existing.published_at) {
     updateFields.published_at = new Date().toISOString();

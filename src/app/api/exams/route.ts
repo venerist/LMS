@@ -5,8 +5,8 @@ import { listPublishedPackagesForUser } from "@/modules/packages/service";
 
 export async function GET() {
   try {
-    const { supabase, user } = await requireApiUser();
-    const packages = await listPublishedPackagesForUser(supabase, user.id);
+    const { supabase } = await requireApiUser();
+    const packages = await listPublishedPackagesForUser(supabase);
     return NextResponse.json({ packages });
   } catch (error) {
     return toErrorResponse(error, "Unable to load exam packages");

@@ -1,21 +1,24 @@
-# Learning Platform — Project Notes
+# Learning Hub — LMS Internal
 
-This is a generic LMS and online assessment starter. It is not a complete production platform.
+Learning Hub is a private LMS and assessment app for the owner and approved internal users.
 
-## Generic domain model
-- Learning categories and topics are administrator-managed.
-- Questions support configurable point values.
-- Assessment packages group questions and define duration and access rules.
-- Answer keys remain server-side.
-- Results are calculated by a database function.
-- Access is controlled through free-package rules and explicit package entitlements.
+## Domain
+- Admin-managed subjects, topics, reviewed questions, and exam packages.
+- Every authenticated internal user can access published packages.
+- Answer keys stay server-side until a submitted result is allowed to show review.
+- Server-side/database RPC determines exam timing, submission, and scoring.
 
-## Important implementation boundaries
-- Payment gateway integration and verified webhook processing are not implemented.
-- Full administrator CRUD screens and content-import workflows are not implemented.
-- Production email flows, monitoring, rate limiting, load testing, and deployment verification remain outstanding.
-- Review and test the SQL migration in a disposable Supabase project before using real data.
-- The starter is security-oriented but has not been represented as independently audited or production-certified.
+## Access
+- Public self-registration is closed in the application.
+- Disable public signups in Supabase Auth and provision internal accounts through a trusted admin process.
+- Keep admin/student roles, RLS, and owner checks active.
 
-## Branding and privacy note
-Project names, visible UI text, file names, and documentation in this package use neutral LMS terminology. This is a naming/content cleanup, not encryption or access control. Anyone with access to the files can inspect their contents.
+## Excluded scope
+- No pricing, products, premium tiers, checkout, payments, subscriptions, or transaction-based entitlements.
+- Historical database migrations may still contain retired commercial tables; do not use them for new code or data.
+
+## Outstanding checks
+- Confirm Supabase public signups are disabled.
+- Apply and verify internal-access migration after review.
+- Run typecheck, tests, build, and security checks with Node.js available.
+- Import reviewed question CSV at the end.

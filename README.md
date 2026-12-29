@@ -1,73 +1,38 @@
-# Learning Hub — Starter Project
+# Learning Hub — LMS Internal
 
-Commercial-oriented LMS starter built with Next.js App Router, TypeScript, Supabase and Vercel.
+Private LMS and exam simulation app for the owner and approved internal users. Built with Next.js App Router, TypeScript, Supabase Auth/Postgres/Storage, and Vercel.
 
-## Included
-- Next.js app skeleton and dashboard landing page
-- Supabase SSR client helpers
-- Protected exam API route examples
-- PostgreSQL schema, indexes, RLS policies and exam RPC functions
-- Premium entitlement model (subscriptions + package access)
-- Environment template and staged implementation guide
-
-## Important scope
-This is a secure-oriented starter, not a finished commercial platform. Payment gateway callbacks, production email flows, complete admin UI, question import pipeline, audit dashboards, and load testing remain implementation tasks. Do not launch paid access until payment webhook verification and entitlement reconciliation are implemented and tested.
+The active product has no pricing, premium tier, checkout, payment, subscription, or transaction-based entitlement features. All published exam packages are available to authenticated internal users.
 
 ## Requirements
 - Node.js 20.9+
 - Supabase project
-- Vercel account
-- GitHub repository
+- Vercel account for deployment
 
 ## Local setup
-1. Create a Supabase project.
-2. Run `supabase/migrations/0001_initial_schema.sql` in the Supabase SQL Editor (or use Supabase CLI migrations).
-3. Copy `.env.example` to `.env.local` and fill in the Supabase URL and publishable key.
-4. Install and run:
+1. Set up the Supabase project and apply migrations in timestamp order.
+2. Copy `.env.example` to `.env.local` and configure the Supabase URL, publishable key, and server-only secret key used by admin operations.
+3. Install dependencies and run `npm run dev`.
+4. In Supabase Auth, turn off public signups. Configure the local Site URL and add `http://localhost:3000/auth/callback` to Redirect URLs; add the deployed callback URL for each approved app origin.
+5. An admin can invite internal accounts at `/admin/users`. The application `/register` page does not permit self-registration.
+6. Confirm the admin role is assigned only by a trusted admin process.
 
-```bash
-npm install
-npm run dev
-```
+Never expose the Supabase secret/service key to the browser.
 
-5. Create a user through Supabase Auth. A `profiles` row is created automatically.
-6. To create an admin, use the SQL Editor with a trusted operator account:
+## Question bank and CSV
 
-```sql
-insert into public.user_roles (user_id, role)
-values ('AUTH_USER_UUID', 'admin')
-on conflict (user_id) do update set role = excluded.role;
-```
+Admins manage the question bank at `/admin/questions`: subjects/topics, question content, options, answer keys, human review, CSV preview/import, and private question images. Source categories map TWK → GENERAL, TIU → LOGIC, and TKP → PRACTICAL. Only `TERVERIFIKASI` questions can be published; PRACTICAL publication requires all five option weights.
 
-Never expose the service-role/secret key to the browser. This starter does not require it for ordinary user flows.
+CSV uses `sumber_file, nomor, kategori, soal, opsi_a..opsi_e, kunci, pembahasan, poin_a..poin_e, status, catatan`. Keep source files and answer keys out of Git and frontend bundles. Do not upload source PDF/ZIP or run OCR. Import the reviewed CSV at the end.
 
-## Deploy to Vercel
-1. Push the repository to GitHub.
-2. Import it into Vercel.
-3. Add `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` (or publishable key) to the required Vercel environments.
-4. Set the Supabase Auth Site URL and redirect URLs to your production domain.
-5. Deploy.
+## Packages, exams, and results
 
-## Exam scoring
-The database stores answer selections separately from answer keys. The browser never receives answer-key rows. Submission is handled by a database function which locks the attempt, checks ownership and deadline, calculates berbagai kategori pembelajaran scores, and finalizes the attempt in one transaction.
+Admins compose packages at `/admin/packages`. Every published package is available to any authenticated internal user. Attempts use a server-authoritative timer and persist answers for resume. Scoring is server-side and versioned. The current baseline is GENERAL/LOGIC correct = 5, incorrect/unanswered = 0; PRACTICAL uses human-entered option weights. Verify any official year-specific scoring rules before using them.
 
-Scoring assumptions in this starter:
-- GENERAL and LOGIC: correct = 5, incorrect/unanswered = 0.
-- PRACTICAL: option points are stored per option (1–5); unanswered = 0.
-- The configured package contains a fixed snapshot of questions.
-- This schema is a technical implementation baseline; confirm the official year's rules, question mix, thresholds and special-form rules before publishing a real exam.
+Question image files use private `question-media` Storage; signed URLs are created only after attempt access is verified. Results are available at `/results` and explanations follow each package's setting.
 
-## Security checklist before production
-- Review every RLS policy against real user roles.
-- Keep answer keys inaccessible to authenticated client roles.
-- Keep admin writes behind server-side authorization and database policy.
-- Add rate limiting/WAF protection to login, start, answer and submit routes.
-- Add idempotent, signature-verified payment webhooks before selling premium plans.
-- Add audit logs for admin actions and entitlement changes.
-- Add backup/restore tests and database migration review.
-- Add automated tests for concurrent submits, expiry, duplicate answers and cross-user access.
-- Perform load tests at expected concurrent exam volume.
-- Configure Supabase Auth email templates, password recovery and production redirect URLs.
+## Deployment and production readiness
 
-## Suggested next steps
-See `docs/IMPLEMENTATION_PLAN.md` for staged delivery.
+Use `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, and server-only `SUPABASE_SECRET_KEY` as needed. Set Auth callback URLs for each environment. Before internal production use, run lint, typecheck, unit/integration/security/concurrency tests, build, RLS checks, backup/restore drill, and smoke tests.
+
+See [the internal backend blueprint](docs/BACKEND_ARCHITECTURE_BLUEPRINT.md), [implementation plan](docs/IMPLEMENTATION_PLAN.md), [data model](docs/DATA_MODEL.md), [API contract](docs/API_CONTRACT.md), and [security review](docs/SECURITY_REVIEW.md).

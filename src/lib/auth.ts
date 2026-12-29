@@ -1,6 +1,7 @@
 import { createClient } from "@/lib/supabase/server";
 import { getUserRole } from "@/lib/security/guards";
 import { redirect } from "next/navigation";
+import { ApiError } from "@/lib/errors/api-error";
 
 export async function requireUser() {
   const supabase = await createClient();
@@ -9,6 +10,14 @@ export async function requireUser() {
     error,
   } = await supabase.auth.getUser();
   if (error || !user) redirect("/login");
+  try {
+    await getUserRole(supabase, user.id);
+  } catch (roleError) {
+    if (roleError instanceof ApiError && roleError.code === "INTERNAL_ACCESS_REQUIRED") {
+      redirect("/access-denied");
+    }
+    throw roleError;
+  }
   return { supabase, user };
 }
 

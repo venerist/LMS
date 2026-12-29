@@ -7,7 +7,7 @@ import type {
   CreateTopicInput,
   UpdateQuestionInput,
 } from "./schemas";
-import { validateQuestionCsv } from "./csv-import";
+import { findQuestionCsvDuplicates, validateQuestionCsv } from "./csv-import";
 
 export async function listSubjects() {
   const admin = createAdminClient();
@@ -43,6 +43,22 @@ export async function createSubject(actorUserId: string, input: CreateSubjectInp
     metadata: { code: data.code },
   });
 
+  return data;
+}
+
+export async function updateSubject(actorUserId: string, subjectId: string, input: CreateSubjectInput) {
+  const { data, error } = await createAdminClient().from("subjects").update(input).eq("id", subjectId).select("id, code, name").maybeSingle();
+  if (error) throw new ApiError("Failed to update subject", error.code === "23505" ? 409 : 500, error.code === "23505" ? "CONFLICT" : "DB_ERROR");
+  if (!data) throw new ApiError("Subject not found", 404, "NOT_FOUND");
+  await logAdminAction({ actorUserId, action: "subject.update", entityType: "subjects", entityId: subjectId, metadata: { code: data.code } });
+  return data;
+}
+
+export async function deleteSubject(actorUserId: string, subjectId: string) {
+  const { data, error } = await createAdminClient().from("subjects").delete().eq("id", subjectId).select("id").maybeSingle();
+  if (error) throw new ApiError("Subject is in use and cannot be deleted", error.code === "23503" ? 409 : 500, error.code === "23503" ? "SUBJECT_IN_USE" : "DB_ERROR");
+  if (!data) throw new ApiError("Subject not found", 404, "NOT_FOUND");
+  await logAdminAction({ actorUserId, action: "subject.delete", entityType: "subjects", entityId: subjectId });
   return data;
 }
 
@@ -90,6 +106,22 @@ export async function createTopic(actorUserId: string, input: CreateTopicInput) 
   return data;
 }
 
+export async function updateTopic(actorUserId: string, topicId: string, input: CreateTopicInput) {
+  const { data, error } = await createAdminClient().from("topics").update(input).eq("id", topicId).select("id, subject_id, name, slug").maybeSingle();
+  if (error) throw new ApiError("Failed to update topic", error.code === "23505" ? 409 : 500, error.code === "23505" ? "CONFLICT" : "DB_ERROR");
+  if (!data) throw new ApiError("Topic not found", 404, "NOT_FOUND");
+  await logAdminAction({ actorUserId, action: "topic.update", entityType: "topics", entityId: topicId, metadata: { subject_id: data.subject_id, slug: data.slug } });
+  return data;
+}
+
+export async function deleteTopic(actorUserId: string, topicId: string) {
+  const { data, error } = await createAdminClient().from("topics").delete().eq("id", topicId).select("id").maybeSingle();
+  if (error) throw new ApiError("Topic is in use and cannot be deleted", error.code === "23503" ? 409 : 500, error.code === "23503" ? "TOPIC_IN_USE" : "DB_ERROR");
+  if (!data) throw new ApiError("Topic not found", 404, "NOT_FOUND");
+  await logAdminAction({ actorUserId, action: "topic.delete", entityType: "topics", entityId: topicId });
+  return data;
+}
+
 export async function listAdminQuestions(params: {
   page?: number;
   pageSize?: number;
@@ -105,7 +137,7 @@ export async function listAdminQuestions(params: {
   let query = admin
     .from("questions")
     .select(
-      "id, subject_id, topic_id, question_text, difficulty, points, status, created_at, updated_at",
+      "id, subject_id, topic_id, question_text, difficulty, points, status, review_status, review_note, created_at, updated_at",
       { count: "exact" }
     )
     .order("created_at", { ascending: false })
@@ -125,8 +157,35 @@ export async function listAdminQuestions(params: {
   };
 }
 
+export async function getAdminQuestion(questionId: string) {
+  const admin = createAdminClient();
+  const { data: question, error } = await admin
+    .from("questions")
+    .select("id, subject_id, topic_id, question_text, question_image_path, difficulty, points, status, review_status, review_note, source_file, source_number")
+    .eq("id", questionId)
+    .maybeSingle();
+  if (error) throw new ApiError("Failed to load question", 500, "DB_ERROR");
+  if (!question) throw new ApiError("Question not found", 404, "NOT_FOUND");
+
+  const [{ data: options, error: optionsError }, { data: key, error: keyError }] = await Promise.all([
+    admin.from("question_options").select("id, option_label, option_text, option_weight").eq("question_id", questionId).order("option_label"),
+    admin.from("question_answer_keys").select("correct_option_id, explanation").eq("question_id", questionId).maybeSingle(),
+  ]);
+  if (optionsError || keyError) throw new ApiError("Failed to load question details", 500, "DB_ERROR");
+  const correctOptionLabel = options?.find((option) => option.id === key?.correct_option_id)?.option_label ?? null;
+  return { ...question, options: options ?? [], correct_option_label: correctOptionLabel, explanation: key?.explanation ?? null };
+}
+
 export async function createQuestion(actorUserId: string, input: CreateQuestionInput) {
   const admin = createAdminClient();
+
+  const { data: subject, error: subjectError } = await admin.from("subjects").select("code").eq("id", input.subject_id).maybeSingle();
+  if (subjectError || !subject) throw new ApiError("Subject not found", 400, "INVALID_SUBJECT");
+  if (input.status === "published" && input.review_status !== "TERVERIFIKASI") throw new ApiError("Only human-verified questions can be published", 400, "NOT_VERIFIED");
+  if (input.status === "published" && subject.code === "PRACTICAL" && (input.options.length !== 5 || input.options.some((option) => option.option_weight === null || option.option_weight === undefined))) {
+    throw new ApiError("PRACTICAL questions need points for all options before publishing", 400, "MISSING_OPTION_WEIGHTS");
+  }
+  if (input.status === "published" && subject.code !== "PRACTICAL" && !input.correct_option_label) throw new ApiError("GENERAL/LOGIC questions need one correct answer before publishing", 400, "MISSING_ANSWER_KEY");
 
   const { data: question, error: qError } = await admin
     .from("questions")
@@ -138,6 +197,8 @@ export async function createQuestion(actorUserId: string, input: CreateQuestionI
       difficulty: input.difficulty ?? null,
       points: input.points,
       status: input.status,
+      review_status: input.review_status,
+      review_note: input.review_note ?? null,
     })
     .select("id, subject_id, topic_id, question_text, difficulty, points, status, created_at")
     .single();
@@ -153,27 +214,28 @@ export async function createQuestion(actorUserId: string, input: CreateQuestionI
         question_id: question.id,
         option_label: opt.option_label,
         option_text: opt.option_text,
+        option_weight: opt.option_weight ?? null,
       }))
     )
-    .select("id, option_label, option_text");
+    .select("id, option_label, option_text, option_weight");
 
   if (optError || !insertedOptions) {
     await admin.from("questions").delete().eq("id", question.id);
     throw new ApiError("Failed to create question options", 500, "DB_ERROR");
   }
 
-  if (input.correct_option_label) {
+  if (input.correct_option_label || input.explanation) {
     const correctOption = insertedOptions.find(
       (o) => o.option_label === input.correct_option_label
     );
-    if (!correctOption) {
+    if (input.correct_option_label && !correctOption) {
       await admin.from("questions").delete().eq("id", question.id);
       throw new ApiError("Correct option does not match provided options", 400, "INVALID_OPTION");
     }
 
     const { error: keyError } = await admin.from("question_answer_keys").insert({
       question_id: question.id,
-      correct_option_id: correctOption.id,
+      correct_option_id: correctOption?.id ?? null,
       explanation: input.explanation ?? null,
     });
 
@@ -203,7 +265,7 @@ export async function updateQuestion(
 
   const { data: existing, error: findError } = await admin
     .from("questions")
-    .select("id, status")
+    .select("id, status, subject_id, review_status")
     .eq("id", questionId)
     .maybeSingle();
 
@@ -211,19 +273,54 @@ export async function updateQuestion(
   if (!existing) throw new ApiError("Question not found", 404, "NOT_FOUND");
 
   const nextStatus = input.status ?? existing.status;
-  if (nextStatus === "published" && !input.correct_option_label) {
-    const { data: existingKey } = await admin
-      .from("question_answer_keys")
-      .select("question_id")
-      .eq("question_id", questionId)
-      .maybeSingle();
+  const nextReviewStatus = input.review_status ?? existing.review_status;
+  const nextSubjectId = input.subject_id ?? existing.subject_id;
+  const { data: subject, error: subjectError } = await admin.from("subjects").select("code").eq("id", nextSubjectId).maybeSingle();
+  if (subjectError || !subject) throw new ApiError("Subject not found", 400, "INVALID_SUBJECT");
+  if (nextStatus === "published" && nextReviewStatus !== "TERVERIFIKASI") {
+    throw new ApiError("Only human-verified questions can be published", 400, "NOT_VERIFIED");
+  }
+  const { data: existingKey, error: keyReadError } = await admin
+    .from("question_answer_keys")
+    .select("question_id, correct_option_id")
+    .eq("question_id", questionId)
+    .maybeSingle();
+  if (keyReadError) throw new ApiError("Failed to load answer key", 500, "DB_ERROR");
 
-    if (!existingKey) {
-      throw new ApiError(
-        "Cannot publish a question without an answer key",
-        400,
-        "MISSING_ANSWER_KEY"
-      );
+  if (input.options) {
+    const { count, error: answerReadError } = await admin
+      .from("exam_answers")
+      .select("id", { count: "exact", head: true })
+      .eq("question_id", questionId);
+    if (answerReadError) throw new ApiError("Failed to verify question usage", 500, "DB_ERROR");
+    if ((count ?? 0) > 0) {
+      throw new ApiError("Options cannot be replaced after this question has been answered", 409, "OPTIONS_IN_USE");
+    }
+  }
+
+  if (nextStatus === "published" && subject.code !== "PRACTICAL" && (input.correct_option_label === null || (!input.correct_option_label && (!existingKey || input.options)))) {
+    throw new ApiError("GENERAL/LOGIC questions need one correct answer before publishing", 400, "MISSING_ANSWER_KEY");
+  }
+  if (nextStatus === "published" && subject.code === "PRACTICAL") {
+    let weights: Array<number | null> | undefined;
+    if (input.options) weights = input.options.map((option) => option.option_weight ?? null);
+    else {
+      const { data: currentOptions, error: currentOptionsError } = await admin.from("question_options").select("option_weight").eq("question_id", questionId);
+      if (currentOptionsError) throw new ApiError("Failed to verify option points", 500, "DB_ERROR");
+      weights = currentOptions?.map((option) => option.option_weight) ?? undefined;
+    }
+    if (!weights || weights.length !== 5 || weights.some((weight) => weight === null || weight === undefined)) {
+      throw new ApiError("PRACTICAL questions need points for all five options before publishing", 400, "MISSING_OPTION_WEIGHTS");
+    }
+  }
+  if (input.correct_option_label && !input.options) {
+    const { data: existingOptions, error: optionReadError } = await admin
+      .from("question_options")
+      .select("option_label")
+      .eq("question_id", questionId);
+    if (optionReadError) throw new ApiError("Failed to load options", 500, "DB_ERROR");
+    if (!existingOptions.some((option) => option.option_label === input.correct_option_label)) {
+      throw new ApiError("correct_option_label does not match existing options", 400, "INVALID_OPTION");
     }
   }
 
@@ -236,6 +333,8 @@ export async function updateQuestion(
   if (input.difficulty !== undefined) updateFields.difficulty = input.difficulty;
   if (input.points !== undefined) updateFields.points = input.points;
   if (input.status !== undefined) updateFields.status = input.status;
+  if (input.review_status !== undefined) updateFields.review_status = input.review_status;
+  if (input.review_note !== undefined) updateFields.review_note = input.review_note;
 
   if (Object.keys(updateFields).length > 0) {
     const { error: updError } = await admin
@@ -246,7 +345,7 @@ export async function updateQuestion(
     if (updError) throw new ApiError("Failed to update question", 500, "DB_ERROR");
   }
 
-  let latestOptions: Array<{ id: string; option_label: string; option_text: string }> | null = null;
+  let latestOptions: Array<{ id: string; option_label: string; option_text: string; option_weight?: number | null }> | null = null;
   if (input.options) {
     const { error: keyDelErr } = await admin
       .from("question_answer_keys")
@@ -273,37 +372,43 @@ export async function updateQuestion(
           question_id: questionId,
           option_label: opt.option_label,
           option_text: opt.option_text,
+          option_weight: opt.option_weight ?? null,
         }))
       )
-      .select("id, option_label, option_text");
+      .select("id, option_label, option_text, option_weight");
 
     if (insErr || !inserted) throw new ApiError("Failed to replace options", 500, "DB_ERROR");
     latestOptions = inserted;
   }
 
-  if (input.correct_option_label) {
+  if (input.correct_option_label || input.explanation !== undefined || (input.options && input.explanation)) {
+    let correctOptionId: string | null = null;
     if (!latestOptions) {
       const { data: existingOpts, error: optReadErr } = await admin
         .from("question_options")
-        .select("id, option_label, option_text")
+        .select("id, option_label, option_text, option_weight")
         .eq("question_id", questionId);
       if (optReadErr) throw new ApiError("Failed to read options", 500, "DB_ERROR");
       latestOptions = existingOpts;
     }
 
-    const targetOpt = latestOptions.find(
-      (o) => o.option_label === input.correct_option_label
-    );
-    if (!targetOpt) {
-      throw new ApiError("correct_option_label does not match existing options", 400, "INVALID_OPTION");
+    if (input.correct_option_label) {
+      const targetOpt = latestOptions.find((o) => o.option_label === input.correct_option_label);
+      if (!targetOpt) throw new ApiError("correct_option_label does not match existing options", 400, "INVALID_OPTION");
+      correctOptionId = targetOpt.id;
+    } else if (!input.options) {
+      correctOptionId = existingKey?.correct_option_id ?? null;
     }
 
     const { error: keyUpsertErr } = await admin.from("question_answer_keys").upsert({
       question_id: questionId,
-      correct_option_id: targetOpt.id,
-      explanation: input.explanation ?? null,
+      correct_option_id: correctOptionId,
+      explanation: input.explanation !== undefined ? input.explanation : null,
     });
     if (keyUpsertErr) throw new ApiError("Failed to save answer key", 500, "DB_ERROR");
+  } else if (input.correct_option_label === null) {
+    const { error: keyDeleteError } = await admin.from("question_answer_keys").delete().eq("question_id", questionId);
+    if (keyDeleteError) throw new ApiError("Failed to clear answer key", 500, "DB_ERROR");
   }
 
   await logAdminAction({
@@ -323,17 +428,8 @@ export async function importQuestionsFromCsv(
   dryRun: boolean
 ) {
   const parsed = validateQuestionCsv(csv);
-  if (dryRun || parsed.errors.length > 0) {
-    return {
-      dryRun,
-      validCount: parsed.validRows.length,
-      errorCount: parsed.errors.length,
-      errors: parsed.errors,
-      preview: parsed.validRows.slice(0, 10),
-      importedIds: [] as string[],
-    };
-  }
-
+  const csvDuplicates = findQuestionCsvDuplicates(parsed.validRows);
+  const csvDuplicateNumbers = new Set(csvDuplicates.map((duplicate) => duplicate.rowNumber));
   const admin = createAdminClient();
   const { data: subjects, error: subjError } = await admin
     .from("subjects")
@@ -341,55 +437,56 @@ export async function importQuestionsFromCsv(
   if (subjError) throw new ApiError("Failed to resolve subjects", 500, "DB_ERROR");
 
   const subjectMap = new Map(subjects.map((s) => [s.code.toUpperCase(), s.id]));
-  const { data: topics, error: topicError } = await admin
-    .from("topics")
-    .select("id, subject_id, slug");
-  if (topicError) throw new ApiError("Failed to resolve topics", 500, "DB_ERROR");
-
-  const importedIds: string[] = [];
-  const rowErrors: Array<{ rowNumber: number; message: string }> = [];
-
+  const errors = [...parsed.errors];
   for (const row of parsed.validRows) {
-    const subjectId = subjectMap.get(row.subjectCode);
-    if (!subjectId) {
-      rowErrors.push({
-        rowNumber: row.rowNumber,
-        message: `Unknown subject_code: ${row.subjectCode}`,
-      });
-      continue;
-    }
-
-    const topicId = row.topicSlug
-      ? (topics.find((t) => t.subject_id === subjectId && t.slug === row.topicSlug)?.id ?? null)
-      : null;
-
-    const created = await createQuestion(actorUserId, {
-      subject_id: subjectId,
-      topic_id: topicId,
+    if (!subjectMap.has(row.subjectCode)) errors.push({ rowNumber: row.rowNumber, message: `Kategori ${row.category} belum tersedia (butuh subject ${row.subjectCode})` });
+  }
+  const importableRows = parsed.validRows.filter((row) => subjectMap.has(row.subjectCode) && !csvDuplicateNumbers.has(row.rowNumber));
+  const rpcRows = importableRows.map((row) => {
+    const correctOptionWeight = row.options.find((option) => option.option_label === row.correctOptionLabel)?.option_weight;
+    return {
+      row_number: row.rowNumber,
+      source_file: row.sourceFile,
+      source_number: row.sourceNumber,
+      subject_id: subjectMap.get(row.subjectCode),
       question_text: row.questionText,
-      difficulty: row.difficulty,
-      points: row.points,
-      status: "draft",
-      options: row.options,
+      question_points: row.subjectCode === "PRACTICAL" ? 0 : (correctOptionWeight ?? 5),
+      review_status: row.reviewStatus,
+      review_note: row.reviewNote,
+      options: row.options.map((option) => ({
+        option_label: option.option_label,
+        option_text: option.option_text,
+        option_weight: row.subjectCode === "PRACTICAL" ? option.option_weight : null,
+      })),
       correct_option_label: row.correctOptionLabel,
       explanation: row.explanation,
-    });
-    importedIds.push(created.question.id);
-  }
-
-  await logAdminAction({
-    actorUserId,
-    action: "question.csv_import",
-    entityType: "questions",
-    metadata: { imported_count: importedIds.length, error_count: rowErrors.length },
+    };
   });
+  const { data, error } = await admin.rpc("import_question_bank_batch", {
+    p_actor_user_id: actorUserId,
+    p_rows: rpcRows,
+    p_dry_run: dryRun,
+    p_rejected_count: errors.length,
+    p_pre_duplicate_count: csvDuplicates.length,
+  });
+  if (error) throw new ApiError("Transactional question import failed", 500, "IMPORT_FAILED");
 
+  const result = data as { validCount: number; duplicateCount: number; duplicates: Array<{ index: number; reason: string }>; importedIds: string[] };
+  const duplicateIndexes = new Set((result.duplicates ?? []).map((duplicate) => duplicate.index - 1));
+  const preview = importableRows.filter((_row, index) => !duplicateIndexes.has(index)).slice(0, 20);
+  const databaseDuplicateRows = (result.duplicates ?? []).map((duplicate) => {
+    const row = importableRows[duplicate.index - 1];
+    return { rowNumber: row?.rowNumber ?? duplicate.index, reason: duplicate.reason };
+  });
+  const duplicateRows = [...csvDuplicates, ...databaseDuplicateRows];
   return {
-    dryRun: false,
-    validCount: parsed.validRows.length,
-    errorCount: rowErrors.length,
-    errors: rowErrors,
-    preview: [],
-    importedIds,
+    dryRun,
+    validCount: result.validCount,
+    rejectedCount: errors.length,
+    duplicateCount: csvDuplicates.length + result.duplicateCount,
+    errors,
+    duplicates: duplicateRows,
+    preview,
+    importedIds: result.importedIds ?? [],
   };
 }

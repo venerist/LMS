@@ -4,5 +4,13 @@ out
 .env
 .env.local
 .env.*.local
+*.csv
+*.CSV
+*.pdf
+*.PDF
+*.zip
+*.ZIP
 .vercel
 .DS_Store
+
+*.tsbuildinfo

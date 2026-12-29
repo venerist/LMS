@@ -23,7 +23,10 @@ export async function getUserRole(
     throw new ApiError("Unable to verify user role", 500, "ROLE_CHECK_FAILED");
   }
 
-  return data?.role === "admin" ? "admin" : "student";
+  if (!data || (data.role !== "admin" && data.role !== "student")) {
+    throw new ApiError("Internal account approval required", 403, "INTERNAL_ACCESS_REQUIRED");
+  }
+  return data.role;
 }
 
 export async function requireApiUser(): Promise<AuthenticatedContext> {
@@ -43,8 +46,10 @@ export async function requireApiUser(): Promise<AuthenticatedContext> {
 
 export async function requireAdmin(): Promise<AuthenticatedContext> {
   const ctx = await requireApiUser();
-  if (ctx.role !== "admin") {
-    throw new ApiError("Forbidden", 403, "FORBIDDEN");
-  }
+  assertAdminRole(ctx.role);
   return ctx;
+}
+
+export function assertAdminRole(role: AppRole): void {
+  if (role !== "admin") throw new ApiError("Forbidden", 403, "FORBIDDEN");
 }

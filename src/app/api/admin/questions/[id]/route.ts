@@ -3,9 +3,22 @@ import { z } from "zod";
 import { requireAdmin } from "@/lib/security/guards";
 import { toErrorResponse } from "@/lib/errors/api-error";
 import { updateQuestionSchema } from "@/modules/questions/schemas";
-import { updateQuestion } from "@/modules/questions/service";
+import { getAdminQuestion, updateQuestion } from "@/modules/questions/service";
 
 const idSchema = z.string().uuid();
+
+export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
+  try {
+    await requireAdmin();
+    const { id } = await context.params;
+    const idParsed = idSchema.safeParse(id);
+    if (!idParsed.success) return NextResponse.json({ error: "Invalid question ID" }, { status: 400 });
+    const question = await getAdminQuestion(idParsed.data);
+    return NextResponse.json({ question });
+  } catch (error) {
+    return toErrorResponse(error, "Unable to load question");
+  }
+}
 
 export async function PUT(
   request: Request,

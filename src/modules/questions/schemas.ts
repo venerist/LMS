@@ -5,6 +5,8 @@ export const QUESTION_STATUSES = ["draft", "published", "archived"] as const;
 
 export const optionLabelSchema = z.enum(OPTION_LABELS);
 export const questionStatusSchema = z.enum(QUESTION_STATUSES);
+export const reviewStatusSchema = z.enum(["BELUM DIVERIFIKASI", "PERBAIKI", "TERVERIFIKASI"]);
+const questionImagePathSchema = z.string().trim().max(500).regex(/^questions\/[a-f0-9-]+\.(jpg|png|webp)$/i);
 
 export const createSubjectSchema = z.object({
   code: z
@@ -32,6 +34,7 @@ export const createTopicSchema = z.object({
 export const questionOptionInputSchema = z.object({
   option_label: optionLabelSchema,
   option_text: z.string().trim().min(1).max(2000),
+  option_weight: z.number().min(0).max(1000).nullable().optional(),
 });
 
 export const createQuestionSchema = z
@@ -39,10 +42,12 @@ export const createQuestionSchema = z
     subject_id: z.string().uuid(),
     topic_id: z.string().uuid().nullable().optional(),
     question_text: z.string().trim().min(5).max(10000),
-    question_image_path: z.string().trim().max(500).nullable().optional(),
+    question_image_path: questionImagePathSchema.nullable().optional(),
     difficulty: z.number().int().min(1).max(5).nullable().optional(),
     points: z.number().min(0).max(1000).default(1),
     status: questionStatusSchema.default("draft"),
+    review_status: reviewStatusSchema.default("BELUM DIVERIFIKASI"),
+    review_note: z.string().trim().max(10000).nullable().optional(),
     options: z.array(questionOptionInputSchema).min(2).max(5),
     correct_option_label: optionLabelSchema.nullable().optional(),
     explanation: z.string().trim().max(10000).nullable().optional(),
@@ -66,12 +71,8 @@ export const createQuestionSchema = z
       });
     }
 
-    if (data.status === "published" && !data.correct_option_label) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["correct_option_label"],
-        message: "Published questions must have a valid correct_option_label",
-      });
+    if (data.status === "published" && data.review_status !== "TERVERIFIKASI") {
+      ctx.addIssue({ code: "custom", path: ["review_status"], message: "Only human-verified questions can be published" });
     }
   });
 
@@ -80,10 +81,12 @@ export const updateQuestionSchema = z
     subject_id: z.string().uuid().optional(),
     topic_id: z.string().uuid().nullable().optional(),
     question_text: z.string().trim().min(5).max(10000).optional(),
-    question_image_path: z.string().trim().max(500).nullable().optional(),
+    question_image_path: questionImagePathSchema.nullable().optional(),
     difficulty: z.number().int().min(1).max(5).nullable().optional(),
     points: z.number().min(0).max(1000).optional(),
     status: questionStatusSchema.optional(),
+    review_status: reviewStatusSchema.optional(),
+    review_note: z.string().trim().max(10000).nullable().optional(),
     options: z.array(questionOptionInputSchema).min(2).max(5).optional(),
     correct_option_label: optionLabelSchema.nullable().optional(),
     explanation: z.string().trim().max(10000).nullable().optional(),

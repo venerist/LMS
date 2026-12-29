@@ -10,7 +10,7 @@ export interface AuditEvent {
 
 /**
  * Records privileged administrative actions into admin_audit_logs.
- * Never pass passwords, tokens, secrets, or sensitive payment data in metadata.
+ * Never pass passwords, tokens, secrets, or sensitive personal data in metadata.
  */
 export async function logAdminAction(event: AuditEvent): Promise<void> {
   const admin = createAdminClient();

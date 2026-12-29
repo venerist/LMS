@@ -1,78 +1,44 @@
-# Implementation Plan
+# Rencana Implementasi LMS Internal
 
-## Phase 0 — Foundation
-- Create Supabase and Vercel projects.
-- Apply schema migration.
-- Configure Auth URLs and email templates.
-- Add environment variables.
-- Verify RLS with two normal users and one admin.
+Dokumen ini mengikuti [blueprint internal](BACKEND_ARCHITECTURE_BLUEPRINT.md). Tidak ada scope produk berbayar, checkout, payment, subscription, premium, atau entitlement transaksi.
 
-Acceptance: user A cannot read or modify user B's profile, attempts, answers, results or entitlements.
+## Phase 0 — Audit dan rencana
+- Audit stack, repository, environment tanpa menampilkan secret, serta konfigurasi Supabase.
+- Tetapkan checklist akses internal dan risiko.
 
-## Phase 1 — Authentication and roles
-- Build login, registration, email verification and password reset.
-- Build admin-only server guards.
-- Add admin audit events for role and content changes.
-- Do not allow users to self-assign admin roles.
+## Phase 1 — Auth dan akses internal
+- Supabase Auth SSR, protected routes, role admin/student, RLS, audit role.
+- Tutup pendaftaran mandiri di aplikasi dan matikan public signups di Supabase Auth.
+- Akun internal hanya dibuat/disetujui admin.
+- Acceptance: anonymous dan akun tak disetujui tidak dapat melihat konten internal.
 
-Acceptance: all protected pages and APIs reject anonymous users; student cannot access admin functions.
+## Phase 2 — Bank soal
+- Subject/topic/question/options/answer key, review manusia, CSV preview dan transaksi import, media soal private.
+- Acceptance: hanya admin dapat menulis; soal belum diverifikasi tidak dapat terbit; kunci aman.
 
-## Phase 2 — Question bank
-- Build admin CRUD for subjects, topics, questions and options.
-- Add CSV import with validation and preview.
-- Publish questions only after required fields and answer key are reviewed.
-- Add image upload validation and private/public storage policy as appropriate.
+## Phase 3 — Paket ujian
+- Komposisi, urutan, durasi, publikasi, versi paket dan scoring profile.
+- Semua paket terbit dapat diakses akun internal yang login.
+- Acceptance: versi yang berjalan tidak berubah saat admin menerbitkan versi baru.
 
-Acceptance: student can fetch only published content; answer key is never returned by student APIs.
+## Phase 4 — Assessment engine
+- Start, fetch soal, save answer, resume, timer server, expiry, dan submission idempotent.
+- Acceptance: jawaban pulih setelah refresh; akses lintas pengguna ditolak.
 
-## Phase 3 — assessment exam engine
-- Build package configuration and fixed question order.
-- Start attempt through `start_exam_attempt`.
-- Fetch questions only for the authenticated attempt and package.
-- Save answer via `save_exam_answer`.
-- Build server-authoritative expiry and submit.
-- Add recovery after refresh and network interruption.
+## Phase 5 — Scoring dan hasil
+- Skor server-side dari versi profile, breakdown kategori, review, pembahasan sesuai konfigurasi, dan history.
+- Acceptance: test correct/incorrect/unanswered/PRACTICAL-weighted; skor client tidak pernah dipercaya.
 
-Important: add a dedicated `get_attempt_questions` RPC or server query that validates attempt ownership and returns only question text/options. Never join answer keys into this response.
+## Phase 6 — Production readiness internal
+- Rate limit, observability, backup/restore, load/concurrency, privacy/access review, production Auth URL, deploy dan smoke test.
+- Acceptance: tidak ada akses lintas pengguna, backup teruji, build dan semua test lulus.
 
-Acceptance: reload preserves answers; expired attempts cannot accept new answers; cross-user access fails; duplicate submit is safe.
+## Urutan pekerjaan tersisa
+1. Lengkapi Phase 6: pasang rate limit edge untuk deployment, tetapkan observability, verifikasi backup/restore, dan pastikan redirect/auth URL serta deployment hanya terbuka untuk pengguna internal.
+2. Jalankan typecheck, unit/integration/security/concurrency tests, dan build ketika toolchain Node.js tersedia.
+3. Lakukan smoke test akses dengan akun admin dan akun internal lain; cek isolasi data lintas pengguna.
+4. Import CSV pada tahap akhir setelah format dan data ditinjau.
 
-## Phase 4 — Scoring and result
-- Verify official scoring configuration per selection year.
-- Keep score rules versioned by exam package or scoring profile.
-- Add per-subject result breakdown and answer review.
-- Reveal explanations only after submission if the package setting allows it.
+Status akses internal: public signup Supabase Auth telah dimatikan dan dikonfirmasi tersimpan pada 2026-12-27. Endpoint mulai ujian, simpan jawaban, submit, undangan akun, dan impor CSV memakai limiter proses lokal sebagai lapisan bantu; limiter ini tidak menggantikan aturan edge pada deployment serverless.
 
-Acceptance: scoring tests cover correct, incorrect, unanswered and PRACTICAL weighted choices.
-
-## Phase 5 — Premium and payments
-- Add product/plan catalog and checkout session creation.
-- Integrate payment provider from server only.
-- Verify webhook signature, amount, currency, order ID and final payment status.
-- Make webhook processing idempotent.
-- Grant entitlements only after verified successful payment.
-- Reconcile pending/failed/refunded/chargeback states.
-- Never trust a client redirect as proof of payment.
-
-Acceptance: forged webhook, replayed webhook and client-side premium flag cannot grant access.
-
-## Phase 6 — Production readiness
-- Add rate limiting for auth, start, answer, submit and checkout.
-- Add observability and error reporting.
-- Configure backups and test restoration.
-- Run concurrency/load tests using realistic question and answer volume.
-- Review database indexes and query plans.
-- Set Vercel production environment and custom domain.
-- Run security review and privacy policy/terms review.
-
-## Suggested delivery order
-1. Auth + RLS
-2. Admin question bank
-3. Exam package
-4. assessment engine
-5. Scoring and result
-6. Premium entitlement
-7. Payment integration
-8. Analytics and leaderboard
-
-Do not start with leaderboard or gamification. The exam engine, correctness of scoring, and security of question keys are the product's core.
+Catatan konfigurasi: `SUPABASE_SECRET_KEY` sudah disimpan secara privat di `.env.local` dan diverifikasi formatnya tanpa menampilkan nilai. File tersebut tetap di-ignore Git; jangan salin key ke browser atau dokumentasi.

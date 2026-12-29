@@ -3,12 +3,17 @@ import { z } from "zod";
 import { requireAdmin } from "@/lib/security/guards";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { ApiError, toErrorResponse } from "@/lib/errors/api-error";
+import { getPublicEnv } from "@/lib/env";
+import { isAllowedOrigin } from "@/lib/security/origin";
+import { logAdminAction } from "@/lib/security/audit";
+import { userRateLimitResponse } from "@/lib/security/rate-limit";
 
 const querySchema = z.object({
   page: z.coerce.number().int().min(1).optional(),
   pageSize: z.coerce.number().int().min(1).max(100).optional(),
   role: z.enum(["student", "admin"]).optional(),
 });
+const inviteSchema = z.object({ email: z.string().trim().email().max(254).transform(value => value.toLowerCase()) });
 
 export async function GET(request: Request) {
   try {
@@ -81,5 +86,44 @@ export async function GET(request: Request) {
     });
   } catch (error) {
     return toErrorResponse(error, "Unable to load users");
+  }
+}
+
+export async function POST(request: Request) {
+  try {
+    const env = getPublicEnv();
+    const appUrl = env.NEXT_PUBLIC_APP_URL;
+    if (!appUrl || !isAllowedOrigin(request.headers.get("origin"), appUrl)) {
+      throw new ApiError("Origin not allowed", 403, "ORIGIN_NOT_ALLOWED");
+    }
+    const { user: actor } = await requireAdmin();
+    const limited = userRateLimitResponse({ userId: actor.id, action: "user-invite", limit: 5, windowMs: 60_000 });
+    if (limited) return limited;
+    const parsed = inviteSchema.safeParse(await request.json().catch(() => null));
+    if (!parsed.success) return NextResponse.json({ error: "Invalid invitation email" }, { status: 400 });
+
+    const admin = createAdminClient();
+    const { data, error } = await admin.auth.admin.inviteUserByEmail(parsed.data.email, {
+      redirectTo: `${appUrl.replace(/\/$/, "")}/auth/callback?next=/dashboard`,
+    });
+    if (error || !data.user) {
+      if (error?.code === "email_exists" || error?.status === 422) {
+        throw new ApiError("An account with this email already exists", 409, "USER_EXISTS");
+      }
+      throw new ApiError("Unable to invite internal user", 500, "INVITE_FAILED");
+    }
+
+    const { error: roleError } = await admin.from("user_roles").insert({ user_id: data.user.id, role: "student" });
+    if (roleError) throw new ApiError("Invitation was sent but internal approval could not be saved", 500, "ROLE_ASSIGN_FAILED");
+    await logAdminAction({
+      actorUserId: actor.id,
+      action: "user.invite",
+      entityType: "user_roles",
+      entityId: data.user.id,
+      metadata: { role: "student" },
+    });
+    return NextResponse.json({ user_id: data.user.id, role: "student", invited: true }, { status: 201 });
+  } catch (error) {
+    return toErrorResponse(error, "Unable to invite user");
   }
 }

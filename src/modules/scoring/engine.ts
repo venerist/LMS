@@ -21,13 +21,28 @@ export interface ExamScoreResult {
   subjectBreakdown: Record<string, SubjectScoreSummary>;
 }
 
+export interface SubjectScoringRule {
+  method: "binary" | "option_weight";
+  correct_points?: number;
+  incorrect_points?: number;
+  unanswered_points?: number;
+}
+
+export type ScoringRules = Record<string, SubjectScoringRule>;
+
+export const BLUEPRINT_BASELINE_RULES: ScoringRules = {
+  GENERAL: { method: "binary", correct_points: 5, incorrect_points: 0, unanswered_points: 0 },
+  LOGIC: { method: "binary", correct_points: 5, incorrect_points: 0, unanswered_points: 0 },
+  PRACTICAL: { method: "option_weight", incorrect_points: 0, unanswered_points: 0 },
+};
+
 /**
  * Pure scoring engine matching submit_exam_attempt RPC semantics:
  * - Unanswered: 0 points
  * - Weighted option (e.g., PRACTICAL 1..5): uses selectedOptionWeight
  * - Binary (e.g., GENERAL / LOGIC): full points when correct, 0 otherwise
  */
-export function calculateExamScore(items: ScoreableQuestion[]): ExamScoreResult {
+export function calculateExamScore(items: ScoreableQuestion[], rules: ScoringRules = BLUEPRINT_BASELINE_RULES): ExamScoreResult {
   let totalScore = 0;
   let correctCount = 0;
   let answeredCount = 0;
@@ -42,7 +57,15 @@ export function calculateExamScore(items: ScoreableQuestion[]): ExamScoreResult 
     });
     bucket.totalQuestions += 1;
 
+    const rule = rules[item.subjectCode] ?? {
+      method: item.subjectCode === "PRACTICAL" ? "option_weight" : "binary",
+      correct_points: 5,
+      incorrect_points: 0,
+      unanswered_points: 0,
+    } as SubjectScoringRule;
     if (item.selectedOptionId === null) {
+      bucket.score += rule.unanswered_points ?? 0;
+      totalScore += rule.unanswered_points ?? 0;
       continue;
     }
 
@@ -56,12 +79,11 @@ export function calculateExamScore(items: ScoreableQuestion[]): ExamScoreResult 
       bucket.correctCount += 1;
     }
 
-    let earned = 0;
-    if (item.selectedOptionWeight !== null) {
-      earned = Math.max(0, item.selectedOptionWeight);
-    } else if (isCorrect) {
-      earned = Math.max(0, item.points);
-    }
+    const earned = rule.method === "option_weight"
+      ? Math.max(0, item.selectedOptionWeight ?? 0)
+      : isCorrect
+        ? Math.max(0, rule.correct_points ?? item.points)
+        : Math.max(0, rule.incorrect_points ?? 0);
 
     totalScore += earned;
     bucket.score += earned;
