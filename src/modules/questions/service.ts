@@ -520,8 +520,12 @@ export async function updateQuestion(
 export async function importQuestionsFromCsv(
   actorUserId: string,
   csv: string,
-  dryRun: boolean
+  dryRun: boolean,
+  options: { mode?: "strict" | "partial"; filename?: string } = {}
 ) {
+  const mode = options.mode ?? "strict";
+  const filename = options.filename?.trim() || "upload.csv";
+
   const parsed = validateQuestionCsv(csv);
   const csvDuplicates = findQuestionCsvDuplicates(parsed.validRows);
   const csvDuplicateNumbers = new Set(csvDuplicates.map((duplicate) => duplicate.rowNumber));
@@ -534,11 +538,56 @@ export async function importQuestionsFromCsv(
   const subjectMap = new Map(subjects.map((s) => [s.code.toUpperCase(), s.id]));
   const errors = [...parsed.errors];
   for (const row of parsed.validRows) {
-    if (!subjectMap.has(row.subjectCode)) errors.push({ rowNumber: row.rowNumber, message: `Kategori ${row.category} belum tersedia (butuh subject ${row.subjectCode})` });
+    if (!subjectMap.has(row.subjectCode)) {
+      errors.push({
+        rowNumber: row.rowNumber,
+        message: `Kategori ${row.category} belum tersedia (butuh subject ${row.subjectCode})`,
+      });
+    }
   }
-  const importableRows = parsed.validRows.filter((row) => subjectMap.has(row.subjectCode) && !csvDuplicateNumbers.has(row.rowNumber));
+
+  // Strict Mode: reject the entire confirmed import if any validation error exists.
+  if (!dryRun && mode === "strict" && errors.length > 0) {
+    const historyId = await recordImportHistory({
+      filename,
+      actorUserId,
+      importMode: mode,
+      status: "rejected",
+      totalRows: parsed.totalRows,
+      validRows: Math.max(0, parsed.validRows.length - csvDuplicates.length),
+      invalidRows: errors.length,
+      duplicateRows: csvDuplicates.length,
+      importedRows: 0,
+      errorReport: errors,
+      duplicateReport: csvDuplicates,
+    });
+
+    return {
+      dryRun: false,
+      mode,
+      format: parsed.format,
+      status: "rejected" as const,
+      importId: historyId,
+      totalRows: parsed.totalRows,
+      validCount: Math.max(0, parsed.validRows.length - csvDuplicates.length),
+      invalidCount: errors.length,
+      rejectedCount: errors.length,
+      duplicateCount: csvDuplicates.length,
+      importedCount: 0,
+      errors,
+      duplicates: csvDuplicates,
+      preview: [],
+      importedIds: [] as string[],
+    };
+  }
+
+  const importableRows = parsed.validRows.filter(
+    (row) => subjectMap.has(row.subjectCode) && !csvDuplicateNumbers.has(row.rowNumber)
+  );
   const rpcRows = importableRows.map((row) => {
-    const correctOptionWeight = row.options.find((option) => option.option_label === row.correctOptionLabel)?.option_weight;
+    const correctOptionWeight = row.options.find(
+      (option) => option.option_label === row.correctOptionLabel
+    )?.option_weight;
     return {
       row_number: row.rowNumber,
       source_file: row.sourceFile,
@@ -557,6 +606,7 @@ export async function importQuestionsFromCsv(
       explanation: row.explanation,
     };
   });
+
   const { data, error } = await admin.rpc("import_question_bank_batch", {
     p_actor_user_id: actorUserId,
     p_rows: rpcRows,
@@ -566,7 +616,12 @@ export async function importQuestionsFromCsv(
   });
   if (error) throw new ApiError("Transactional question import failed", 500, "IMPORT_FAILED");
 
-  const result = data as { validCount: number; duplicateCount: number; duplicates: Array<{ index: number; reason: string }>; importedIds: string[] };
+  const result = data as {
+    validCount: number;
+    duplicateCount: number;
+    duplicates: Array<{ index: number; reason: string }>;
+    importedIds: string[];
+  };
   const duplicateIndexes = new Set((result.duplicates ?? []).map((duplicate) => duplicate.index - 1));
   const preview = importableRows.filter((_row, index) => !duplicateIndexes.has(index)).slice(0, 20);
   const databaseDuplicateRows = (result.duplicates ?? []).map((duplicate) => {
@@ -574,14 +629,132 @@ export async function importQuestionsFromCsv(
     return { rowNumber: row?.rowNumber ?? duplicate.index, reason: duplicate.reason };
   });
   const duplicateRows = [...csvDuplicates, ...databaseDuplicateRows];
+  const importedIds = result.importedIds ?? [];
+  const importedCount = dryRun ? 0 : importedIds.length;
+  const totalDuplicates = csvDuplicates.length + result.duplicateCount;
+  const importStatus: "completed" | "partial" | "rejected" =
+    errors.length > 0 || totalDuplicates > 0 ? "partial" : "completed";
+
+  let importId: string | null = null;
+  if (!dryRun) {
+    importId = await recordImportHistory({
+      filename,
+      actorUserId,
+      importMode: mode,
+      status: importedCount === 0 && errors.length > 0 ? "rejected" : importStatus,
+      totalRows: parsed.totalRows,
+      validRows: result.validCount,
+      invalidRows: errors.length,
+      duplicateRows: totalDuplicates,
+      importedRows: importedCount,
+      errorReport: errors,
+      duplicateReport: duplicateRows,
+    });
+  }
+
   return {
     dryRun,
+    mode,
+    format: parsed.format,
+    status: dryRun ? ("preview" as const) : importStatus,
+    importId,
+    totalRows: parsed.totalRows,
     validCount: result.validCount,
+    invalidCount: errors.length,
     rejectedCount: errors.length,
-    duplicateCount: csvDuplicates.length + result.duplicateCount,
+    duplicateCount: totalDuplicates,
+    importedCount,
     errors,
     duplicates: duplicateRows,
     preview,
-    importedIds: result.importedIds ?? [],
+    importedIds,
   };
+}
+
+async function recordImportHistory(params: {
+  filename: string;
+  actorUserId: string;
+  importMode: "strict" | "partial";
+  status: "completed" | "partial" | "rejected" | "failed";
+  totalRows: number;
+  validRows: number;
+  invalidRows: number;
+  duplicateRows: number;
+  importedRows: number;
+  errorReport: Array<{ rowNumber: number; message: string }>;
+  duplicateReport: Array<{ rowNumber: number; reason: string }>;
+}): Promise<string | null> {
+  const admin = createAdminClient();
+  const { data, error } = await admin
+    .from("question_import_history")
+    .insert({
+      filename: params.filename,
+      actor_user_id: params.actorUserId,
+      import_mode: params.importMode,
+      status: params.status,
+      total_rows: params.totalRows,
+      valid_rows: params.validRows,
+      invalid_rows: params.invalidRows,
+      duplicate_rows: params.duplicateRows,
+      imported_rows: params.importedRows,
+      error_report: params.errorReport,
+      duplicate_report: params.duplicateReport,
+    })
+    .select("id")
+    .single();
+
+  // Gracefully ignore missing-table errors if migration has not yet been applied in Supabase.
+  if (error) {
+    if (error.code === "42P01" || error.code === "PGRST205") return null;
+    console.error("Failed to record question_import_history", { code: error.code });
+    return null;
+  }
+
+  return data?.id ?? null;
+}
+
+export async function listQuestionImportHistory(params: { page?: number; pageSize?: number } = {}) {
+  const page = Math.max(1, params.page ?? 1);
+  const pageSize = Math.min(50, Math.max(1, params.pageSize ?? 20));
+  const from = (page - 1) * pageSize;
+  const to = from + pageSize - 1;
+
+  const admin = createAdminClient();
+  const { data, error, count } = await admin
+    .from("question_import_history")
+    .select(
+      "id, filename, actor_user_id, import_mode, status, total_rows, valid_rows, invalid_rows, duplicate_rows, imported_rows, error_report, duplicate_report, storage_path, created_at",
+      { count: "exact" }
+    )
+    .order("created_at", { ascending: false })
+    .range(from, to);
+
+  if (error) {
+    if (error.code === "42P01" || error.code === "PGRST205") {
+      return { items: [], page, pageSize, total: 0, migrationPending: true };
+    }
+    throw new ApiError("Failed to load import history", 500, "DB_ERROR");
+  }
+
+  return { items: data ?? [], page, pageSize, total: count ?? 0, migrationPending: false };
+}
+
+export async function getQuestionImportHistoryById(id: string) {
+  const admin = createAdminClient();
+  const { data, error } = await admin
+    .from("question_import_history")
+    .select(
+      "id, filename, import_mode, status, total_rows, valid_rows, invalid_rows, duplicate_rows, imported_rows, error_report, duplicate_report, created_at"
+    )
+    .eq("id", id)
+    .maybeSingle();
+
+  if (error) {
+    if (error.code === "42P01" || error.code === "PGRST205") {
+      throw new ApiError("Import history table not migrated yet", 404, "NOT_FOUND");
+    }
+    throw new ApiError("Failed to load import history item", 500, "DB_ERROR");
+  }
+  if (!data) throw new ApiError("Import history record not found", 404, "NOT_FOUND");
+  return data;
 }

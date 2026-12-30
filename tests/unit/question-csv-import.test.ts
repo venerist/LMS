@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { findQuestionCsvDuplicates, validateQuestionCsv } from "../../src/modules/questions/csv-import";
+import {
+  buildImportErrorReportCsv,
+  CSV_TEMPLATE_CONTENT,
+  findQuestionCsvDuplicates,
+  validateQuestionCsv,
+} from "../../src/modules/questions/csv-import";
 
 const headers = "sumber_file,nomor,kategori,soal,opsi_a,opsi_b,opsi_c,opsi_d,opsi_e,kunci,pembahasan,poin_a,poin_b,poin_c,poin_d,poin_e,status,catatan";
 
@@ -56,4 +61,51 @@ test("detects repeated source keys and normalized question text in the same CSV"
 test("rejects a malformed quoted row and missing columns", () => {
   assert.equal(validateQuestionCsv(`${headers}\na.pdf,1,TWK,"not closed,A,B,C,D,E,A,,,,,,BELUM DIVERIFIKASI,`).errors.length, 1);
   assert.match(validateQuestionCsv("kategori,soal\nTWK,Soal").errors[0].message, /Kolom wajib/);
+});
+
+test("validates standardized CSV template including TKP weighted scoring", () => {
+  const result = validateQuestionCsv(CSV_TEMPLATE_CONTENT);
+  assert.equal(result.format, "standard");
+  assert.equal(result.totalRows, 3);
+  assert.equal(result.errors.length, 0);
+  assert.equal(result.validRows.length, 3);
+  assert.equal(result.validRows[0].subjectCode, "GENERAL");
+  assert.equal(result.validRows[0].correctOptionLabel, "B");
+  assert.equal(result.validRows[1].subjectCode, "LOGIC");
+  assert.equal(result.validRows[2].subjectCode, "PRACTICAL");
+  assert.deepEqual(
+    result.validRows[2].options.map((o) => o.option_weight),
+    [2, 1, 5, 3, 4]
+  );
+});
+
+test("rejects invalid standard TKP weights, duplicate question_code, and bad correct_answer", () => {
+  const stdHeader =
+    "question_code,category,subcategory,question_type,question_text,option_a,option_b,option_c,option_d,option_e,correct_answer,explanation,difficulty,status";
+  const csv = [
+    stdHeader,
+    'TWK-10,TWK,Sejarah,TWK,Pertanyaan TWK satu,A1,B1,C1,D1,E1,Z,"Exp",2,DRAFT',
+    'TKP-10,TKP,Etika,TKP,Pertanyaan TKP satu,A2,B2,C2,D2,E2,"A:1;B:2;C:6;D:4;E:5","Exp",2,DRAFT',
+    'TWK-20,TWK,Sejarah,TWK,Pertanyaan TWK valid,A3,B3,C3,D3,E3,A,"Exp",2,DRAFT',
+    'TWK-20,TWK,Sejarah,TWK,Pertanyaan TWK duplikat kode,A4,B4,C4,D4,E4,B,"Exp",2,DRAFT',
+  ].join("\n");
+
+  const result = validateQuestionCsv(csv);
+  assert.equal(result.format, "standard");
+  assert.equal(result.errors.length, 2);
+  assert.match(result.errors[0].message, /correct_answer harus/);
+  assert.match(result.errors[1].message, /rentang 1–5/);
+  assert.equal(result.validRows.length, 2);
+  const duplicates = findQuestionCsvDuplicates(result.validRows);
+  assert.equal(duplicates.length, 1);
+});
+
+test("buildImportErrorReportCsv escapes quotes and commas safely", () => {
+  const report = buildImportErrorReportCsv(
+    [{ rowNumber: 3, message: 'Bad value, expected "A-E"' }],
+    [{ rowNumber: 4, reason: "source_file + nomor berulang dalam CSV" }]
+  );
+  assert.match(report, /^row_number,type,detail/);
+  assert.match(report, /3,error,"Bad value, expected ""A-E"""/);
+  assert.match(report, /4,duplicate,source_file \+ nomor berulang dalam CSV/);
 });

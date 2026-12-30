@@ -112,10 +112,16 @@ export const updateQuestionSchema = z
     }
   });
 
+export const csvImportModeSchema = z.enum(["strict", "partial"]);
+
 export const csvImportRequestSchema = z.object({
-  csv: z.string().min(1).max(500_000),
+  csv: z.string().min(1).max(5_000_000),
   dryRun: z.boolean().default(true),
+  mode: csvImportModeSchema.default("strict"),
+  filename: z.string().trim().min(1).max(200).optional(),
 });
+
+export type CsvImportMode = z.infer<typeof csvImportModeSchema>;
 
 export type CreateSubjectInput = z.infer<typeof createSubjectSchema>;
 export type CreateTopicInput = z.infer<typeof createTopicSchema>;

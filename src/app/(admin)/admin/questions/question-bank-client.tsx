@@ -46,12 +46,34 @@ type TopicItem = {
 
 type CsvImportPreviewResult = {
   dryRun: boolean;
+  mode?: "strict" | "partial";
+  format?: "standard" | "legacy";
+  status?: "preview" | "completed" | "partial" | "rejected";
+  importId?: string | null;
+  totalRows?: number;
   validCount: number;
+  invalidCount?: number;
   rejectedCount: number;
   duplicateCount: number;
+  importedCount?: number;
   duplicates?: Array<{ rowNumber: number; reason: string }>;
   errors?: Array<{ rowNumber?: number; message: string }>;
   importedIds?: string[];
+};
+
+type ImportHistoryItem = {
+  id: string;
+  filename: string;
+  import_mode: "strict" | "partial";
+  status: "completed" | "partial" | "rejected" | "failed";
+  total_rows: number;
+  valid_rows: number;
+  invalid_rows: number;
+  duplicate_rows: number;
+  imported_rows: number;
+  error_report: Array<{ rowNumber?: number; message: string }>;
+  duplicate_report: Array<{ rowNumber?: number; reason: string }>;
+  created_at: string;
 };
 
 const LABELS: Array<"A" | "B" | "C" | "D" | "E"> = ["A", "B", "C", "D", "E"];
@@ -149,11 +171,35 @@ export function AdminQuestionBank({
   const [csvModalOpen, setCsvModalOpen] = useState(false);
   const [csvText, setCsvText] = useState("");
   const [csvFileName, setCsvFileName] = useState("");
+  const [csvMode, setCsvMode] = useState<"strict" | "partial">("strict");
   const [csvPreview, setCsvPreview] = useState<CsvImportPreviewResult | null>(null);
   const [csvLoading, setCsvLoading] = useState(false);
+  const [csvProgressLabel, setCsvProgressLabel] = useState<string | null>(null);
   const [csvError, setCsvError] = useState<string | null>(null);
 
+  const [importHistory, setImportHistory] = useState<ImportHistoryItem[]>([]);
+  const [historyMigrationPending, setHistoryMigrationPending] = useState(false);
+  const [selectedHistoryId, setSelectedHistoryId] = useState<string | null>(null);
+
   const [bootstrapping, setBootstrapping] = useState(false);
+
+  const loadImportHistory = async () => {
+    try {
+      const res = await fetch("/api/admin/questions/import/history?page=1&pageSize=15", {
+        cache: "no-store",
+      });
+      if (!res.ok) return;
+      const body = await res.json().catch(() => ({}));
+      setImportHistory(Array.isArray(body.items) ? body.items : []);
+      setHistoryMigrationPending(Boolean(body.migrationPending));
+    } catch {
+      // Ignore background history load failures
+    }
+  };
+
+  useEffect(() => {
+    void loadImportHistory();
+  }, []);
 
   useEffect(() => {
     setSubjects(initialSubjects);
@@ -401,33 +447,53 @@ export function AdminQuestionBank({
     }
     setCsvLoading(true);
     setCsvError(null);
+    setCsvProgressLabel(
+      dryRun ? "Memvalidasi struktur dan isi CSV di server..." : "Menyimpan soal ke PostgreSQL..."
+    );
 
     try {
       const res = await fetch("/api/admin/questions/import", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ csv: csvText, dryRun }),
+        body: JSON.stringify({
+          csv: csvText,
+          dryRun,
+          mode: csvMode,
+          filename: csvFileName || "upload.csv",
+        }),
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as CsvImportPreviewResult & {
+        error?: string;
+      };
+      if (!res.ok && res.status !== 422) {
         throw new Error(data.error || "Gagal memproses CSV.");
       }
 
       if (dryRun) {
-        setCsvPreview(data as CsvImportPreviewResult);
+        setCsvPreview(data);
+      } else if (data.status === "rejected") {
+        setCsvPreview(data);
+        setCsvError(
+          `Strict Mode: impor ditolak karena ditemukan ${data.rejectedCount} baris error. Perbaiki CSV atau pilih Partial Mode.`
+        );
+        void loadImportHistory();
       } else {
-        const importedCount = Array.isArray(data.importedIds) ? data.importedIds.length : 0;
+        const importedCount = data.importedCount ?? (Array.isArray(data.importedIds) ? data.importedIds.length : 0);
         setCsvModalOpen(false);
         setCsvText("");
         setCsvFileName("");
         setCsvPreview(null);
-        setBannerMessage(`Impor CSV selesai: ${importedCount} soal baru disimpan sebagai draft.`);
+        setBannerMessage(
+          `Impor CSV selesai (${csvMode.toUpperCase()}): ${importedCount} soal disimpan sebagai draft, ${data.duplicateCount ?? 0} duplikat dilewati, ${data.rejectedCount ?? 0} gagal.`
+        );
+        void loadImportHistory();
         router.refresh();
       }
     } catch (err) {
       setCsvError(err instanceof Error ? err.message : "Gagal mengimpor CSV.");
     } finally {
       setCsvLoading(false);
+      setCsvProgressLabel(null);
     }
   };
 
@@ -724,6 +790,128 @@ export function AdminQuestionBank({
             </table>
           </div>
         </div>
+
+        {/* Collapsible Import History */}
+        <details className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs">
+          <summary className="cursor-pointer text-sm font-bold text-slate-800">
+            Riwayat Impor CSV ({importHistory.length})
+          </summary>
+          {historyMigrationPending ? (
+            <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
+              Tabel <code>public.question_import_history</code> belum dimigrasi di Supabase.
+              Jalankan file migrasi{" "}
+              <code>supabase/migrations/20261231002500_question_import_history.sql</code> untuk
+              mengaktifkan riwayat impor permanen.
+            </p>
+          ) : importHistory.length === 0 ? (
+            <p className="mt-3 text-xs text-slate-500">
+              Belum ada riwayat impor CSV yang tercatat.
+            </p>
+          ) : (
+            <div className="mt-4 overflow-x-auto rounded-xl border border-slate-200">
+              <table className="w-full border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                    <th className="px-3 py-2.5">File / Waktu</th>
+                    <th className="px-3 py-2.5">Mode</th>
+                    <th className="px-3 py-2.5">Status</th>
+                    <th className="px-3 py-2.5">Total</th>
+                    <th className="px-3 py-2.5">Impor</th>
+                    <th className="px-3 py-2.5">Duplikat</th>
+                    <th className="px-3 py-2.5">Gagal</th>
+                    <th className="px-3 py-2.5 text-right">Laporan</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {importHistory.map((item) => {
+                    const isExpanded = selectedHistoryId === item.id;
+                    const hasReport =
+                      (item.error_report?.length ?? 0) > 0 ||
+                      (item.duplicate_report?.length ?? 0) > 0;
+                    const statusBadge =
+                      item.status === "completed"
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                        : item.status === "partial"
+                        ? "border-amber-200 bg-amber-50 text-amber-800"
+                        : "border-rose-200 bg-rose-50 text-rose-700";
+
+                    return (
+                      <React.Fragment key={item.id}>
+                        <tr className="hover:bg-slate-50">
+                          <td className="px-3 py-2.5">
+                            <p className="font-semibold text-slate-800">{item.filename}</p>
+                            <p className="text-[11px] text-slate-500">
+                              {new Date(item.created_at).toLocaleString("id-ID")}
+                            </p>
+                          </td>
+                          <td className="px-3 py-2.5 uppercase font-semibold text-slate-600">
+                            {item.import_mode}
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <span
+                              className={`rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase ${statusBadge}`}
+                            >
+                              {item.status}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2.5 font-mono">{item.total_rows}</td>
+                          <td className="px-3 py-2.5 font-mono text-emerald-700 font-bold">
+                            {item.imported_rows}
+                          </td>
+                          <td className="px-3 py-2.5 font-mono text-amber-700">
+                            {item.duplicate_rows}
+                          </td>
+                          <td className="px-3 py-2.5 font-mono text-rose-700">
+                            {item.invalid_rows}
+                          </td>
+                          <td className="px-3 py-2.5 text-right whitespace-nowrap space-x-2">
+                            {hasReport && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSelectedHistoryId(isExpanded ? null : item.id)
+                                  }
+                                  className="text-indigo-600 font-semibold hover:underline"
+                                >
+                                  {isExpanded ? "Tutup" : "Detail"}
+                                </button>
+                                <a
+                                  href={`/api/admin/questions/import/history/${encodeURIComponent(item.id)}/errors`}
+                                  className="text-slate-700 font-semibold hover:underline"
+                                >
+                                  Unduh CSV
+                                </a>
+                              </>
+                            )}
+                          </td>
+                        </tr>
+                        {isExpanded && hasReport && (
+                          <tr className="bg-slate-50/70">
+                            <td colSpan={8} className="px-4 py-3 space-y-1">
+                              {(item.error_report ?? []).map((e, idx) => (
+                                <p key={`e-${idx}`} className="text-rose-700">
+                                  {e.rowNumber ? `Baris ${e.rowNumber}: ` : ""}
+                                  {e.message}
+                                </p>
+                              ))}
+                              {(item.duplicate_report ?? []).map((d, idx) => (
+                                <p key={`d-${idx}`} className="text-amber-800">
+                                  {d.rowNumber ? `Baris ${d.rowNumber}: ` : ""}
+                                  duplikat — {d.reason}
+                                </p>
+                              ))}
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </details>
 
         {/* Collapsible Taxonomy Management (Subjects & Topics) */}
         <details className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs">
@@ -1100,7 +1288,7 @@ export function AdminQuestionBank({
       {/* CSV Import Modal */}
       {csvModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-2xl max-w-xl w-full p-6 shadow-xl space-y-4">
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-2xl w-full p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <h3 className="text-lg font-bold text-slate-900">Impor Bank Soal dari CSV</h3>
               <button
@@ -1112,13 +1300,37 @@ export function AdminQuestionBank({
               </button>
             </div>
 
-            <p className="text-xs text-slate-500 leading-relaxed">
-              Header wajib:{" "}
-              <code className="bg-slate-100 px-1.5 py-0.5 rounded text-slate-700">
-                sumber_file, nomor, kategori, soal, opsi_a..opsi_e, kunci, pembahasan, poin_a..poin_e, status, catatan
-              </code>
-              . Semua soal hasil impor akan masuk sebagai <strong>Draft</strong>.
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Mendukung template standar (<code>question_code, category, subcategory, ...</code>)
+                maupun format lama (<code>sumber_file, nomor, kategori, ...</code>). Semua soal
+                masuk sebagai <strong>Draft</strong>.
+              </p>
+              <a
+                href="/api/admin/questions/import/template"
+                className="shrink-0 rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-50"
+              >
+                ⤓ Unduh Template CSV
+              </a>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="block text-xs font-bold text-slate-700">
+                Mode Impor
+                <select
+                  value={csvMode}
+                  onChange={(e) => setCsvMode(e.target.value as "strict" | "partial")}
+                  className="mt-1 block w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold"
+                >
+                  <option value="strict">Strict Mode (default — tolak jika ada error)</option>
+                  <option value="partial">Partial Mode (impor valid, laporkan error)</option>
+                </select>
+              </label>
+
+              <div className="text-xs text-slate-500 flex items-end pb-2">
+                Batas ukuran: maks. 5 MB · Format: <code>.csv</code> UTF-8
+              </div>
+            </div>
 
             <div className="border-2 border-dashed border-slate-200 rounded-xl p-5 text-center bg-slate-50">
               <input
@@ -1134,6 +1346,13 @@ export function AdminQuestionBank({
               )}
             </div>
 
+            {csvProgressLabel && (
+              <div className="flex items-center gap-2 rounded-xl border border-indigo-100 bg-indigo-50 px-3 py-2 text-xs font-medium text-indigo-700">
+                <span className="h-2 w-2 rounded-full bg-indigo-600 animate-ping" />
+                <span>{csvProgressLabel}</span>
+              </div>
+            )}
+
             {csvError && (
               <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
                 {csvError}
@@ -1142,10 +1361,21 @@ export function AdminQuestionBank({
 
             {csvPreview && (
               <div className="space-y-3">
-                <div className="grid grid-cols-3 gap-3 text-center">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                    <span className="text-[11px] font-bold text-slate-600 uppercase">
+                      Total Rows
+                    </span>
+                    <p className="text-2xl font-extrabold text-slate-900 mt-0.5">
+                      {csvPreview.totalRows ??
+                        csvPreview.validCount +
+                          csvPreview.duplicateCount +
+                          csvPreview.rejectedCount}
+                    </p>
+                  </div>
                   <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200">
                     <span className="text-[11px] font-bold text-emerald-700 uppercase">
-                      Valid (Siap Impor)
+                      Valid
                     </span>
                     <p className="text-2xl font-extrabold text-emerald-800 mt-0.5">
                       {csvPreview.validCount}
@@ -1153,7 +1383,7 @@ export function AdminQuestionBank({
                   </div>
                   <div className="p-3 rounded-xl bg-amber-50 border border-amber-200">
                     <span className="text-[11px] font-bold text-amber-700 uppercase">
-                      Duplikat Dilewati
+                      Duplikat
                     </span>
                     <p className="text-2xl font-extrabold text-amber-800 mt-0.5">
                       {csvPreview.duplicateCount}
@@ -1161,7 +1391,7 @@ export function AdminQuestionBank({
                   </div>
                   <div className="p-3 rounded-xl bg-rose-50 border border-rose-200">
                     <span className="text-[11px] font-bold text-rose-700 uppercase">
-                      Ditolak / Error
+                      Invalid
                     </span>
                     <p className="text-2xl font-extrabold text-rose-800 mt-0.5">
                       {csvPreview.rejectedCount}
@@ -1170,8 +1400,8 @@ export function AdminQuestionBank({
                 </div>
 
                 {csvPreview.errors && csvPreview.errors.length > 0 && (
-                  <div className="max-h-32 overflow-y-auto p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-rose-700 space-y-1">
-                    {csvPreview.errors.slice(0, 10).map((e, idx) => (
+                  <div className="max-h-32 overflow-y-auto p-3 rounded-xl bg-rose-50/40 border border-rose-200 text-xs text-rose-700 space-y-1">
+                    {csvPreview.errors.slice(0, 15).map((e, idx) => (
                       <p key={idx}>
                         {e.rowNumber ? `Baris ${e.rowNumber}: ` : ""}
                         {e.message}
@@ -1182,7 +1412,7 @@ export function AdminQuestionBank({
 
                 {csvPreview.duplicates && csvPreview.duplicates.length > 0 && (
                   <div className="max-h-28 overflow-y-auto p-3 rounded-xl bg-amber-50/60 border border-amber-200 text-xs text-amber-800 space-y-1">
-                    {csvPreview.duplicates.slice(0, 10).map((d, idx) => (
+                    {csvPreview.duplicates.slice(0, 15).map((d, idx) => (
                       <p key={idx}>
                         Baris {d.rowNumber}: duplikat — {d.reason}
                       </p>
@@ -1192,7 +1422,14 @@ export function AdminQuestionBank({
               </div>
             )}
 
-            <div className="flex justify-end gap-2.5 pt-2">
+            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">
+              {csvPreview &&
+                csvMode === "strict" &&
+                csvPreview.rejectedCount > 0 && (
+                  <span className="mr-auto text-[11px] font-medium text-rose-700">
+                    Strict Mode aktif: perbaiki error atau beralih ke Partial Mode.
+                  </span>
+                )}
               <button
                 type="button"
                 onClick={() => void handleRunCsvImport(true)}
@@ -1206,7 +1443,10 @@ export function AdminQuestionBank({
                 <button
                   type="button"
                   onClick={() => void handleRunCsvImport(false)}
-                  disabled={csvLoading}
+                  disabled={
+                    csvLoading ||
+                    (csvMode === "strict" && csvPreview.rejectedCount > 0)
+                  }
                   className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold disabled:opacity-50"
                 >
                   {csvLoading
