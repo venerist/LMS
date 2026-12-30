@@ -43,3 +43,7 @@
   - `npm run typecheck` (`tsc --noEmit`): passed (0 errors).
   - `npm run build` (`next build`): passed (25/25 static pages, 35 routes, middleware compiled).
   - Unit tests (`tests/unit/*.test.ts`): 16/16 passed via TypeScript compilation + `node --test`.
+
+## Post-deploy cleanup (2026-12-29)
+- Removed leftover `public.todos` connection-check query and placeholder cards from `src/app/page.tsx`.
+- Updated `src/app/dashboard/page.tsx` to use `requireUser()` (preventing unhandled `INTERNAL_ACCESS_REQUIRED` 500 error for unapproved signed-in users and redirecting them cleanly to `/access-denied`) and replaced placeholder cards with working links to `/exams`, `/results`, `/admin/questions`, `/admin/packages`, and `/admin/users`.
