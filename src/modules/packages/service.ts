@@ -44,6 +44,70 @@ export async function listAdminPackages(params: { page?: number; pageSize?: numb
   return { items: data ?? [], page, pageSize, total: count ?? 0 };
 }
 
+export async function listAdminPackagesDetailed(params: { page?: number; pageSize?: number } = {}) {
+  const page = Math.max(1, params.page ?? 1);
+  const pageSize = Math.min(100, Math.max(1, params.pageSize ?? 50));
+  const from = (page - 1) * pageSize;
+  const to = from + pageSize - 1;
+
+  const admin = createAdminClient();
+  const { data: packages, error, count } = await admin
+    .from("exam_packages")
+    .select(
+      "id, title, description, duration_seconds, status, current_version_id, show_explanation_after_submit, created_at",
+      { count: "exact" }
+    )
+    .order("created_at", { ascending: false })
+    .range(from, to);
+
+  if (error) throw new ApiError("Failed to load packages", 500, "DB_ERROR");
+  const rows = packages ?? [];
+  const packageIds = rows.map((p) => p.id);
+  const versionIds = rows.map((p) => p.current_version_id).filter((id): id is string => Boolean(id));
+
+  const questionsByPkg = new Map<string, string[]>();
+  const versionNumberById = new Map<string, number>();
+
+  if (packageIds.length > 0) {
+    const [{ data: pqRows, error: pqErr }, versionRes] = await Promise.all([
+      admin
+        .from("exam_package_questions")
+        .select("package_id, question_id, position")
+        .in("package_id", packageIds)
+        .order("position", { ascending: true }),
+      versionIds.length > 0
+        ? admin.from("exam_package_versions").select("id, version_number").in("id", versionIds)
+        : Promise.resolve({ data: [], error: null }),
+    ]);
+
+    if (pqErr || versionRes.error) {
+      throw new ApiError("Failed to load package composition", 500, "DB_ERROR");
+    }
+
+    for (const row of pqRows ?? []) {
+      const list = questionsByPkg.get(row.package_id) ?? [];
+      list.push(row.question_id);
+      questionsByPkg.set(row.package_id, list);
+    }
+    for (const v of versionRes.data ?? []) {
+      versionNumberById.set(v.id, v.version_number);
+    }
+  }
+
+  const items = rows.map((pkg) => ({
+    id: pkg.id,
+    title: pkg.title,
+    description: pkg.description,
+    duration_seconds: pkg.duration_seconds,
+    status: pkg.status as "draft" | "published" | "archived",
+    show_explanation_after_submit: Boolean(pkg.show_explanation_after_submit),
+    question_ids: questionsByPkg.get(pkg.id) ?? [],
+    version_number: pkg.current_version_id ? (versionNumberById.get(pkg.current_version_id) ?? null) : null,
+  }));
+
+  return { items, page, pageSize, total: count ?? 0 };
+}
+
 export async function getAdminPackage(packageId: string) {
   const admin = createAdminClient();
   const { data: pkg, error } = await admin

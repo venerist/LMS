@@ -157,6 +157,101 @@ export async function listAdminQuestions(params: {
   };
 }
 
+export async function listAdminQuestionsDetailed(params: {
+  page?: number;
+  pageSize?: number;
+  status?: string;
+} = {}) {
+  const page = Math.max(1, params.page ?? 1);
+  const pageSize = Math.min(200, Math.max(1, params.pageSize ?? 200));
+  const from = (page - 1) * pageSize;
+  const to = from + pageSize - 1;
+
+  const admin = createAdminClient();
+  let query = admin
+    .from("questions")
+    .select(
+      "id, subject_id, topic_id, question_text, question_image_path, difficulty, points, status, review_status, review_note, source_file, source_number, updated_at",
+      { count: "exact" }
+    )
+    .order("created_at", { ascending: false })
+    .range(from, to);
+
+  if (params.status) query = query.eq("status", params.status);
+
+  const [{ data: questions, error, count }, { data: subjects, error: subjErr }] = await Promise.all([
+    query,
+    admin.from("subjects").select("id, code"),
+  ]);
+  if (error || subjErr) throw new ApiError("Failed to load questions", 500, "DB_ERROR");
+
+  const rows = questions ?? [];
+  const subjectCodeById = new Map((subjects ?? []).map((s) => [s.id, s.code]));
+  const questionIds = rows.map((q) => q.id);
+
+  type OptionRow = { id: string; question_id: string; option_label: "A" | "B" | "C" | "D" | "E"; option_text: string; option_weight: number | null };
+  type KeyRow = { question_id: string; correct_option_id: string | null; explanation: string | null };
+
+  const optionsByQuestion = new Map<string, OptionRow[]>();
+  const keyByQuestion = new Map<string, KeyRow>();
+
+  if (questionIds.length > 0) {
+    const [{ data: options, error: optErr }, { data: keys, error: keyErr }] = await Promise.all([
+      admin
+        .from("question_options")
+        .select("id, question_id, option_label, option_text, option_weight")
+        .in("question_id", questionIds)
+        .order("option_label", { ascending: true }),
+      admin
+        .from("question_answer_keys")
+        .select("question_id, correct_option_id, explanation")
+        .in("question_id", questionIds),
+    ]);
+    if (optErr || keyErr) throw new ApiError("Failed to load question details", 500, "DB_ERROR");
+
+    for (const opt of (options ?? []) as OptionRow[]) {
+      const bucket = optionsByQuestion.get(opt.question_id) ?? [];
+      bucket.push(opt);
+      optionsByQuestion.set(opt.question_id, bucket);
+    }
+    for (const k of (keys ?? []) as KeyRow[]) {
+      keyByQuestion.set(k.question_id, k);
+    }
+  }
+
+  const items = rows.map((q) => {
+    const opts = optionsByQuestion.get(q.id) ?? [];
+    const key = keyByQuestion.get(q.id);
+    const correctOptionLabel = opts.find((o) => o.id === key?.correct_option_id)?.option_label ?? null;
+    return {
+      id: q.id,
+      subject_id: q.subject_id,
+      subject_code: subjectCodeById.get(q.subject_id) ?? "",
+      topic_id: q.topic_id,
+      question_text: q.question_text,
+      question_image_path: q.question_image_path,
+      difficulty: q.difficulty,
+      points: Number(q.points),
+      status: q.status as "draft" | "published" | "archived",
+      review_status: q.review_status as "BELUM DIVERIFIKASI" | "PERBAIKI" | "TERVERIFIKASI",
+      review_note: q.review_note,
+      source_file: q.source_file,
+      source_number: q.source_number !== null && q.source_number !== undefined ? String(q.source_number) : null,
+      correct_option_label: correctOptionLabel,
+      explanation: key?.explanation ?? null,
+      updated_at: q.updated_at,
+      options: opts.map((o) => ({
+        id: o.id,
+        option_label: o.option_label,
+        option_text: o.option_text,
+        option_weight: o.option_weight !== null && o.option_weight !== undefined ? Number(o.option_weight) : null,
+      })),
+    };
+  });
+
+  return { items, page, pageSize, total: count ?? 0 };
+}
+
 export async function getAdminQuestion(questionId: string) {
   const admin = createAdminClient();
   const { data: question, error } = await admin

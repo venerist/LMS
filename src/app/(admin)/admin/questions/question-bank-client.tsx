@@ -1,269 +1,1225 @@
 "use client";
 
-import { type FormEvent, useEffect, useState } from "react";
+import React, { useState, useMemo, useEffect, type FormEvent } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 
-type Subject = { id: string; code: string; name: string };
-type Topic = { id: string; subject_id: string; name: string; slug: string };
-type Question = {
-  id: string; subject_id: string; question_text: string; difficulty: number | null;
-  points: number; status: "draft" | "published" | "archived"; review_status: "BELUM DIVERIFIKASI" | "PERBAIKI" | "TERVERIFIKASI";
+export type AdminQuestionOption = {
+  id?: string;
+  option_label: "A" | "B" | "C" | "D" | "E";
+  option_text: string;
+  option_weight: number | null;
 };
-type Preview = {
-  validCount: number; rejectedCount: number; duplicateCount: number;
-  errors: Array<{ rowNumber: number; message: string }>;
-  duplicates: Array<{ rowNumber: number; reason: string }>;
-  preview: Array<{ rowNumber: number; sourceFile: string; sourceNumber: string; category: string; questionText: string; correctOptionLabel: string | null; reviewStatus: string; reviewNote: string | null }>;
-  importedIds: string[];
-};
-const blankOptions = ["", "", "", "", ""];
 
-export default function QuestionBankClient({ initialSubjects, initialQuestions }: { initialSubjects: Subject[]; initialQuestions: Question[] }) {
-  const [subjects, setSubjects] = useState(initialSubjects);
-  const [topics, setTopics] = useState<Topic[]>([]);
-  const [questions, setQuestions] = useState(initialQuestions);
-  const [subjectId, setSubjectId] = useState(initialSubjects[0]?.id ?? "");
-  const [topicId, setTopicId] = useState("");
+export type AdminQuestionItem = {
+  id: string;
+  subject_id: string;
+  subject_code: "GENERAL" | "LOGIC" | "PRACTICAL" | string;
+  topic_id: string | null;
+  question_text: string;
+  question_image_path: string | null;
+  difficulty: number | null;
+  points: number;
+  status: "draft" | "published" | "archived";
+  review_status: "BELUM DIVERIFIKASI" | "PERBAIKI" | "TERVERIFIKASI";
+  review_note: string | null;
+  source_file: string | null;
+  source_number: string | null;
+  correct_option_label: "A" | "B" | "C" | "D" | "E" | null;
+  explanation: string | null;
+  updated_at: string;
+  options: AdminQuestionOption[];
+};
+
+export type SubjectItem = {
+  id: string;
+  code: string;
+  name: string;
+};
+
+type TopicItem = {
+  id: string;
+  subject_id: string;
+  name: string;
+  slug: string;
+};
+
+type CsvImportPreviewResult = {
+  dryRun: boolean;
+  validCount: number;
+  rejectedCount: number;
+  duplicateCount: number;
+  duplicates?: Array<{ rowNumber: number; reason: string }>;
+  errors?: Array<{ rowNumber?: number; message: string }>;
+  importedIds?: string[];
+};
+
+const LABELS: Array<"A" | "B" | "C" | "D" | "E"> = ["A", "B", "C", "D", "E"];
+
+const CATEGORY_BADGE: Record<string, { short: string; full: string; color: string }> = {
+  GENERAL: {
+    short: "TWK",
+    full: "TWK (Wawasan Kebangsaan)",
+    color: "bg-blue-50 text-blue-700 border-blue-200",
+  },
+  LOGIC: {
+    short: "TIU",
+    full: "TIU (Intelegensia Umum)",
+    color: "bg-purple-50 text-purple-700 border-purple-200",
+  },
+  PRACTICAL: {
+    short: "TKP",
+    full: "TKP (Karakteristik Pribadi)",
+    color: "bg-indigo-50 text-indigo-700 border-indigo-200",
+  },
+};
+
+const REVIEW_BADGE: Record<string, string> = {
+  TERVERIFIKASI: "bg-emerald-50 text-emerald-700 border-emerald-200",
+  PERBAIKI: "bg-amber-50 text-amber-800 border-amber-300",
+  "BELUM DIVERIFIKASI": "bg-slate-100 text-slate-600 border-slate-200",
+};
+
+function makeEmptyQuestion(subjects: SubjectItem[]): AdminQuestionItem {
+  const first = subjects[0];
+  return {
+    id: "",
+    subject_id: first?.id ?? "",
+    subject_code: first?.code ?? "",
+    topic_id: null,
+    question_text: "",
+    question_image_path: null,
+    difficulty: null,
+    points: first?.code === "PRACTICAL" ? 0 : 5,
+    status: "draft",
+    review_status: "BELUM DIVERIFIKASI",
+    review_note: null,
+    source_file: null,
+    source_number: null,
+    correct_option_label: first?.code === "PRACTICAL" ? null : "A",
+    explanation: null,
+    updated_at: new Date().toISOString(),
+    options: LABELS.map((label) => ({
+      option_label: label,
+      option_text: "",
+      option_weight: null,
+    })),
+  };
+}
+
+function padOptions(options: AdminQuestionOption[]): AdminQuestionOption[] {
+  const byLabel = new Map(options.map((o) => [o.option_label, o]));
+  return LABELS.map((label) => ({
+    id: byLabel.get(label)?.id,
+    option_label: label,
+    option_text: byLabel.get(label)?.option_text ?? "",
+    option_weight: byLabel.get(label)?.option_weight ?? null,
+  }));
+}
+
+export function AdminQuestionBank({
+  initialQuestions,
+  subjects: initialSubjects,
+  totalCount,
+}: {
+  initialQuestions: AdminQuestionItem[];
+  subjects: SubjectItem[];
+  totalCount: number;
+}) {
+  const router = useRouter();
+  const [subjects, setSubjects] = useState<SubjectItem[]>(initialSubjects);
+  const [topics, setTopics] = useState<TopicItem[]>([]);
+  const [topicSubjectId, setTopicSubjectId] = useState(initialSubjects[0]?.id ?? "");
   const [topicName, setTopicName] = useState("");
   const [topicSlug, setTopicSlug] = useState("");
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [questionText, setQuestionText] = useState("");
-  const [questionImagePath, setQuestionImagePath] = useState<string | null>(null);
-  const [options, setOptions] = useState(blankOptions);
-  const [optionWeights, setOptionWeights] = useState(blankOptions);
-  const [correct, setCorrect] = useState("A");
-  const [explanation, setExplanation] = useState("");
-  const [difficulty, setDifficulty] = useState("");
-  const [points, setPoints] = useState("5");
-  const [status, setStatus] = useState<Question["status"]>("draft");
-  const [reviewStatus, setReviewStatus] = useState<Question["review_status"]>("BELUM DIVERIFIKASI");
-  const [reviewNote, setReviewNote] = useState("");
-  const [csv, setCsv] = useState("");
-  const [preview, setPreview] = useState<Preview | null>(null);
-  const [message, setMessage] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [taxonomyMessage, setTaxonomyMessage] = useState<string | null>(null);
 
-  async function request(path: string, init?: RequestInit) {
-    const response = await fetch(path, { ...init, headers: { "content-type": "application/json" } });
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(body.error ?? "Permintaan gagal");
-    return body;
-  }
+  const [search, setSearch] = useState("");
+  const [subjectFilter, setSubjectFilter] = useState<string>("ALL");
+  const [reviewFilter, setReviewFilter] = useState<string>("ALL");
+  const [statusFilter, setStatusFilter] = useState<string>("ALL");
+
+  const [editingQ, setEditingQ] = useState<AdminQuestionItem | null>(null);
+  const [isNewQuestion, setIsNewQuestion] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [drawerError, setDrawerError] = useState<string | null>(null);
+  const [bannerMessage, setBannerMessage] = useState<string | null>(null);
+
+  const [csvModalOpen, setCsvModalOpen] = useState(false);
+  const [csvText, setCsvText] = useState("");
+  const [csvFileName, setCsvFileName] = useState("");
+  const [csvPreview, setCsvPreview] = useState<CsvImportPreviewResult | null>(null);
+  const [csvLoading, setCsvLoading] = useState(false);
+  const [csvError, setCsvError] = useState<string | null>(null);
+
+  const [bootstrapping, setBootstrapping] = useState(false);
 
   useEffect(() => {
-    if (!subjectId) { setTopics([]); return; }
-    void request(`/api/admin/topics?subjectId=${encodeURIComponent(subjectId)}`)
-      .then(result => setTopics(result.topics))
-      .catch(error => setMessage(error instanceof Error ? error.message : "Gagal memuat topik"));
-  }, [subjectId]);
+    setSubjects(initialSubjects);
+    if (!topicSubjectId && initialSubjects[0]?.id) {
+      setTopicSubjectId(initialSubjects[0].id);
+    }
+  }, [initialSubjects, topicSubjectId]);
 
-  function resetQuestion() {
-    setEditingId(null); setQuestionText(""); setOptions(blankOptions); setOptionWeights(blankOptions); setCorrect("A"); setTopicId("");
-    setQuestionImagePath(null); setExplanation(""); setDifficulty(""); setPoints("5"); setStatus("draft"); setReviewStatus("BELUM DIVERIFIKASI"); setReviewNote("");
-  }
+  useEffect(() => {
+    const activeSubj = editingQ?.subject_id || topicSubjectId;
+    if (!activeSubj) {
+      setTopics([]);
+      return;
+    }
+    fetch(`/api/admin/topics?subjectId=${encodeURIComponent(activeSubj)}`)
+      .then((r) => (r.ok ? r.json() : { topics: [] }))
+      .then((body) => setTopics(body.topics ?? []))
+      .catch(() => setTopics([]));
+  }, [editingQ?.subject_id, topicSubjectId]);
 
-  async function editQuestion(id: string) {
-    setBusy(true); setMessage("");
-    try {
-      const { question } = await request(`/api/admin/questions/${id}`);
-      setEditingId(id); setSubjectId(question.subject_id); setTopicId(question.topic_id ?? ""); setQuestionText(question.question_text);
-      setReviewStatus(question.review_status); setReviewNote(question.review_note ?? "");
-      setQuestionImagePath(question.question_image_path ?? null);
-      const nextOptions = [...blankOptions];
-      const nextWeights = [...blankOptions];
-      for (const option of question.options as Array<{ option_label: string; option_text: string; option_weight: number | null }>) {
-        const optionIndex = option.option_label.charCodeAt(0) - 65;
-        if (optionIndex < 0 || optionIndex >= nextOptions.length) continue;
-        nextOptions[optionIndex] = option.option_text;
-        nextWeights[optionIndex] = option.option_weight?.toString() ?? "";
+  const counts = useMemo(() => {
+    let verified = 0;
+    let unverified = 0;
+    let fix = 0;
+    for (const q of initialQuestions) {
+      if (q.review_status === "TERVERIFIKASI") verified++;
+      else if (q.review_status === "PERBAIKI") fix++;
+      else unverified++;
+    }
+    return { total: totalCount, verified, unverified, fix };
+  }, [initialQuestions, totalCount]);
+
+  const filteredQuestions = useMemo(() => {
+    const qLower = search.trim().toLowerCase();
+    return initialQuestions.filter((item) => {
+      if (subjectFilter !== "ALL" && item.subject_code !== subjectFilter) return false;
+      if (reviewFilter !== "ALL" && item.review_status !== reviewFilter) return false;
+      if (statusFilter !== "ALL" && item.status !== statusFilter) return false;
+      if (qLower) {
+        const haystack = [
+          item.question_text,
+          item.source_file ?? "",
+          item.source_number ?? "",
+          item.id,
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!haystack.includes(qLower)) return false;
       }
-      setOptions(nextOptions); setOptionWeights(nextWeights); setCorrect(question.correct_option_label ?? (subjects.find(subject => subject.id === question.subject_id)?.code === "PRACTICAL" ? "" : "A"));
-      setExplanation(question.explanation ?? ""); setDifficulty(question.difficulty?.toString() ?? "");
-      setPoints(question.points.toString()); setStatus(question.status);
-      document.getElementById("question-form")?.scrollIntoView({ behavior: "smooth" });
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Gagal membuka soal"); }
-    finally { setBusy(false); }
-  }
+      return true;
+    });
+  }, [initialQuestions, search, subjectFilter, reviewFilter, statusFilter]);
 
-  async function saveQuestion(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setBusy(true); setMessage("");
-    const preparedOptions = options.map((text, index) => ({ option_label: String.fromCharCode(65 + index), option_text: text.trim(), option_weight: optionWeights[index] ? Number(optionWeights[index]) : null })).filter((option) => option.option_text);
-    try {
-      const payload = { subject_id: subjectId, topic_id: topicId || null, question_text: questionText, question_image_path: questionImagePath, options: preparedOptions, correct_option_label: correct || null, explanation: explanation || null, difficulty: difficulty ? Number(difficulty) : null, points: Number(points), status, review_status: reviewStatus, review_note: reviewNote || null };
-      const url = editingId ? `/api/admin/questions/${editingId}` : "/api/admin/questions";
-      await request(url, { method: editingId ? "PUT" : "POST", body: JSON.stringify(payload) });
-      const result = await request("/api/admin/questions?page=1&pageSize=50");
-      setQuestions(result.items); resetQuestion(); setMessage("Soal tersimpan.");
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Gagal menyimpan soal"); }
-    finally { setBusy(false); }
-  }
+  const handleBootstrapSubjects = async () => {
+    const defaults = [
+      { code: "GENERAL", name: "Tes Wawasan Kebangsaan (TWK)" },
+      { code: "LOGIC", name: "Tes Intelegensia Umum (TIU)" },
+      { code: "PRACTICAL", name: "Tes Karakteristik Pribadi (TKP)" },
+    ];
+    const missing = defaults.filter((d) => !subjects.some((s) => s.code === d.code));
+    if (missing.length === 0) {
+      setBannerMessage("Kategori TWK/TIU/TKP sudah lengkap.");
+      return;
+    }
 
-  async function createSubject(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setBusy(true); setMessage("");
-    const formElement = event.currentTarget;
-    const form = new FormData(formElement);
+    setBootstrapping(true);
+    setBannerMessage(null);
     try {
-      const { subject } = await request("/api/admin/subjects", { method: "POST", body: JSON.stringify({ code: form.get("code"), name: form.get("name") }) });
-      const next = [...subjects, subject]; setSubjects(next); setSubjectId(subject.id); formElement.reset(); setMessage("Kategori dibuat.");
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Gagal membuat kategori"); }
-    finally { setBusy(false); }
-  }
-
-  async function createMappedCategories() {
-    const mappings = [{ code: "GENERAL", name: "TWK" }, { code: "LOGIC", name: "TIU" }, { code: "PRACTICAL", name: "TKP" }];
-    const missing = mappings.filter(mapping => !subjects.some(subject => subject.code === mapping.code));
-    if (!missing.length) { setMessage("Kategori mapping sudah lengkap."); return; }
-    setBusy(true); setMessage("");
-    try {
-      const created = [];
-      for (const mapping of missing) {
-        const { subject } = await request("/api/admin/subjects", { method: "POST", body: JSON.stringify(mapping) });
-        created.push(subject);
+      const created: SubjectItem[] = [];
+      for (const s of missing) {
+        const res = await fetch("/api/admin/subjects", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(s),
+        });
+        if (!res.ok && res.status !== 409) {
+          const body = await res.json().catch(() => ({}));
+          throw new Error(body.error ?? "Gagal menyiapkan kategori.");
+        }
+        if (res.ok) {
+          const body = await res.json();
+          created.push(body.subject);
+        }
       }
-      const next = [...subjects, ...created]; setSubjects(next); setSubjectId(current => current || next[0]?.id || "");
-      setMessage("Kategori mapping TWK/TIU/TKP disiapkan.");
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Gagal menyiapkan kategori mapping"); }
-    finally { setBusy(false); }
-  }
+      const next = [...subjects, ...created];
+      setSubjects(next);
+      if (!topicSubjectId && next[0]?.id) setTopicSubjectId(next[0].id);
+      setBannerMessage("Kategori TWK/TIU/TKP berhasil disiapkan.");
+      router.refresh();
+    } catch (err) {
+      setBannerMessage(err instanceof Error ? err.message : "Gagal menyiapkan kategori.");
+    } finally {
+      setBootstrapping(false);
+    }
+  };
 
-  async function createTopic(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setBusy(true); setMessage("");
-    try {
-      await request("/api/admin/topics", { method: "POST", body: JSON.stringify({ subject_id: subjectId, name: topicName, slug: topicSlug }) });
-      const result = await request(`/api/admin/topics?subjectId=${encodeURIComponent(subjectId)}`); setTopics(result.topics);
-      setTopicName(""); setTopicSlug(""); setMessage("Topik dibuat.");
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Gagal membuat topik"); }
-    finally { setBusy(false); }
-  }
+  const openCreateDrawer = () => {
+    setDrawerError(null);
+    setIsNewQuestion(true);
+    setEditingQ(makeEmptyQuestion(subjects));
+  };
 
-  async function inspectCsv(dryRun: boolean) {
-    setBusy(true); setMessage("");
+  const openEditDrawer = (q: AdminQuestionItem) => {
+    setDrawerError(null);
+    setIsNewQuestion(false);
+    const cloned = structuredClone(q);
+    cloned.options = padOptions(cloned.options);
+    setEditingQ(cloned);
+  };
+
+  const handleUploadImage = async (file: File | undefined) => {
+    if (!file || !editingQ) return;
+    setUploadingImage(true);
+    setDrawerError(null);
     try {
-      const result = await request("/api/admin/questions/import", { method: "POST", body: JSON.stringify({ csv, dryRun }) });
-      setPreview(result); setMessage(dryRun ? "Pratinjau siap. Tinjau soal valid, ditolak, dan duplikat sebelum mengonfirmasi impor." : `Impor selesai: ${result.importedIds.length} soal dibuat.`);
-      if (!dryRun && result.importedIds.length) {
-        const refreshed = await request("/api/admin/questions?page=1&pageSize=50"); setQuestions(refreshed.items);
+      const formData = new FormData();
+      formData.set("file", file);
+      const res = await fetch("/api/admin/question-images", { method: "POST", body: formData });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error ?? "Gagal mengunggah gambar.");
+      setEditingQ({ ...editingQ, question_image_path: body.path });
+    } catch (err) {
+      setDrawerError(err instanceof Error ? err.message : "Gagal mengunggah gambar.");
+    } finally {
+      setUploadingImage(false);
+    }
+  };
+
+  const handleSaveQuestion = async (
+    nextReviewStatus?: "BELUM DIVERIFIKASI" | "PERBAIKI" | "TERVERIFIKASI",
+    publishAfterVerify?: boolean
+  ) => {
+    if (!editingQ) return;
+    setDrawerError(null);
+
+    if (!editingQ.subject_id) {
+      setDrawerError("Pilih kategori soal terlebih dahulu.");
+      return;
+    }
+    if (editingQ.question_text.trim().length < 5) {
+      setDrawerError("Teks pertanyaan minimal 5 karakter.");
+      return;
+    }
+
+    const preparedOptions = editingQ.options
+      .filter((o) => o.option_text.trim().length > 0)
+      .map((o) => ({
+        option_label: o.option_label,
+        option_text: o.option_text.trim(),
+        option_weight:
+          editingQ.subject_code === "PRACTICAL" && o.option_weight !== null
+            ? Number(o.option_weight)
+            : null,
+      }));
+
+    if (preparedOptions.length < 2) {
+      setDrawerError("Minimal 2 pilihan jawaban wajib diisi.");
+      return;
+    }
+
+    const targetReview = nextReviewStatus ?? editingQ.review_status;
+    const targetStatus = publishAfterVerify ? "published" : editingQ.status;
+
+    if (targetStatus === "published" && targetReview !== "TERVERIFIKASI") {
+      setDrawerError("Hanya soal berstatus TERVERIFIKASI yang boleh dipublikasikan.");
+      return;
+    }
+
+    if (editingQ.subject_code === "PRACTICAL") {
+      if (
+        targetStatus === "published" &&
+        (preparedOptions.length !== 5 ||
+          preparedOptions.some(
+            (o) => o.option_weight === null || o.option_weight < 1 || o.option_weight > 5
+          ))
+      ) {
+        setDrawerError(
+          "Soal TKP wajib memiliki bobot 1 s.d. 5 di kelima opsi (A–E) sebelum publish."
+        );
+        return;
       }
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Impor gagal"); }
-    finally { setBusy(false); }
-  }
+    } else if (targetStatus === "published" && !editingQ.correct_option_label) {
+      setDrawerError("Soal TWK/TIU wajib memiliki Kunci Jawaban (A–E) sebelum publish.");
+      return;
+    }
 
-  async function uploadQuestionImage(file: File | undefined) {
+    setIsSaving(true);
+    try {
+      const url = isNewQuestion
+        ? "/api/admin/questions"
+        : `/api/admin/questions/${encodeURIComponent(editingQ.id)}`;
+      const method = isNewQuestion ? "POST" : "PUT";
+
+      const payload = {
+        subject_id: editingQ.subject_id,
+        topic_id: editingQ.topic_id || null,
+        question_text: editingQ.question_text.trim(),
+        question_image_path: editingQ.question_image_path || null,
+        difficulty: editingQ.difficulty,
+        points: Number.isFinite(editingQ.points) ? editingQ.points : 5,
+        status: targetStatus,
+        review_status: targetReview,
+        review_note: editingQ.review_note?.trim() || null,
+        correct_option_label:
+          editingQ.subject_code === "PRACTICAL" ? null : editingQ.correct_option_label,
+        explanation: editingQ.explanation?.trim() || null,
+        options: preparedOptions,
+      };
+
+      const res = await fetch(url, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.error || "Gagal menyimpan perubahan soal.");
+      }
+
+      setEditingQ(null);
+      setBannerMessage(isNewQuestion ? "Soal baru berhasil dibuat." : "Perubahan soal tersimpan.");
+      router.refresh();
+    } catch (err) {
+      setDrawerError(err instanceof Error ? err.message : "Terjadi kesalahan server.");
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleCsvFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
     if (!file) return;
-    setBusy(true); setMessage("");
+    setCsvFileName(file.name);
+    setCsvPreview(null);
+    setCsvError(null);
+    const text = await file.text();
+    setCsvText(text);
+  };
+
+  const handleRunCsvImport = async (dryRun: boolean) => {
+    if (!csvText.trim()) {
+      setCsvError("Pilih atau tempel isi file CSV terlebih dahulu.");
+      return;
+    }
+    setCsvLoading(true);
+    setCsvError(null);
+
     try {
-      const data = new FormData(); data.set("file", file);
-      const response = await fetch("/api/admin/question-images", { method: "POST", body: data });
-      const body = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(body.error ?? "Unggah gambar gagal");
-      setQuestionImagePath(body.path); setMessage("Gambar tersimpan. Simpan soal untuk menerapkan gambar.");
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Unggah gambar gagal"); }
-    finally { setBusy(false); }
-  }
+      const res = await fetch("/api/admin/questions/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ csv: csvText, dryRun }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || "Gagal memproses CSV.");
+      }
 
-  async function archiveQuestion(question: Question) {
-    if (!window.confirm("Arsipkan soal ini? Soal arsip tidak tersedia untuk paket baru.")) return;
-    setBusy(true); setMessage("");
+      if (dryRun) {
+        setCsvPreview(data as CsvImportPreviewResult);
+      } else {
+        const importedCount = Array.isArray(data.importedIds) ? data.importedIds.length : 0;
+        setCsvModalOpen(false);
+        setCsvText("");
+        setCsvFileName("");
+        setCsvPreview(null);
+        setBannerMessage(`Impor CSV selesai: ${importedCount} soal baru disimpan sebagai draft.`);
+        router.refresh();
+      }
+    } catch (err) {
+      setCsvError(err instanceof Error ? err.message : "Gagal mengimpor CSV.");
+    } finally {
+      setCsvLoading(false);
+    }
+  };
+
+  const handleCreateSubject = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const formEl = e.currentTarget;
+    const form = new FormData(formEl);
+    setTaxonomyMessage(null);
     try {
-      await request(`/api/admin/questions/${question.id}`, { method: "PUT", body: JSON.stringify({ status: "archived" }) });
-      const result = await request("/api/admin/questions?page=1&pageSize=50"); setQuestions(result.items);
-      setMessage("Soal diarsipkan.");
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Gagal mengarsipkan soal"); }
-    finally { setBusy(false); }
-  }
+      const res = await fetch("/api/admin/subjects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: form.get("code"), name: form.get("name") }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error ?? "Gagal membuat kategori.");
+      setSubjects((prev) => [...prev, body.subject]);
+      formEl.reset();
+      setTaxonomyMessage("Kategori dibuat.");
+      router.refresh();
+    } catch (err) {
+      setTaxonomyMessage(err instanceof Error ? err.message : "Gagal membuat kategori.");
+    }
+  };
 
-  async function editSubject(subject: Subject) {
-    const name = window.prompt("Nama kategori", subject.name);
-    if (name === null || !name.trim()) return;
-    const code = window.prompt("Kode kategori", subject.code);
-    if (code === null || !code.trim()) return;
-    setBusy(true); setMessage("");
+  const handleCreateTopic = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setTaxonomyMessage(null);
     try {
-      const { subject: updated } = await request(`/api/admin/subjects/${subject.id}`, { method: "PUT", body: JSON.stringify({ name, code }) });
-      setSubjects(current => current.map(item => item.id === updated.id ? updated : item)); setMessage("Kategori diperbarui.");
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Gagal memperbarui kategori"); }
-    finally { setBusy(false); }
-  }
+      const res = await fetch("/api/admin/topics", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ subject_id: topicSubjectId, name: topicName, slug: topicSlug }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error ?? "Gagal membuat topik.");
+      setTopics((prev) => [...prev, body.topic]);
+      setTopicName("");
+      setTopicSlug("");
+      setTaxonomyMessage("Topik dibuat.");
+    } catch (err) {
+      setTaxonomyMessage(err instanceof Error ? err.message : "Gagal membuat topik.");
+    }
+  };
 
-  async function removeSubject(subject: Subject) {
-    if (!window.confirm(`Hapus kategori ${subject.code}? Kategori yang dipakai soal tidak bisa dihapus.`)) return;
-    setBusy(true); setMessage("");
-    try {
-      await request(`/api/admin/subjects/${subject.id}`, { method: "DELETE" });
-      const next = subjects.filter(item => item.id !== subject.id); setSubjects(next);
-      if (subjectId === subject.id) setSubjectId(next[0]?.id ?? "");
-      setMessage("Kategori dihapus.");
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Gagal menghapus kategori"); }
-    finally { setBusy(false); }
-  }
+  const hasAllCoreSubjects =
+    subjects.some((s) => s.code === "GENERAL") &&
+    subjects.some((s) => s.code === "LOGIC") &&
+    subjects.some((s) => s.code === "PRACTICAL");
 
-  async function editTopic(topic: Topic) {
-    const name = window.prompt("Nama topik", topic.name);
-    if (name === null || !name.trim()) return;
-    const slug = window.prompt("Slug topik", topic.slug);
-    if (slug === null || !slug.trim()) return;
-    setBusy(true); setMessage("");
-    try {
-      await request(`/api/admin/topics/${topic.id}`, { method: "PUT", body: JSON.stringify({ subject_id: topic.subject_id, name, slug }) });
-      const result = await request(`/api/admin/topics?subjectId=${encodeURIComponent(subjectId)}`); setTopics(result.topics); setMessage("Topik diperbarui.");
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Gagal memperbarui topik"); }
-    finally { setBusy(false); }
-  }
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900 p-6 lg:p-8">
+      <div className="max-w-7xl mx-auto space-y-6">
+        {/* Top Nav Breadcrumb */}
+        <div className="flex flex-wrap items-center gap-4 text-xs font-medium text-indigo-600">
+          <Link href="/dashboard" className="hover:underline">
+            ← Dashboard
+          </Link>
+          <Link href="/admin/packages" className="hover:underline">
+            Paket Ujian
+          </Link>
+          <Link href="/admin/users" className="hover:underline">
+            Pengguna Internal
+          </Link>
+        </div>
 
-  async function removeTopic(topic: Topic) {
-    if (!window.confirm(`Hapus topik ${topic.name}? Topik yang dipakai soal tidak bisa dihapus.`)) return;
-    setBusy(true); setMessage("");
-    try {
-      await request(`/api/admin/topics/${topic.id}`, { method: "DELETE" }); setTopics(current => current.filter(item => item.id !== topic.id)); setMessage("Topik dihapus.");
-    } catch (error) { setMessage(error instanceof Error ? error.message : "Gagal menghapus topik"); }
-    finally { setBusy(false); }
-  }
+        {/* Header & Counter */}
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <p className="text-xs font-medium text-slate-500">Admin / Bank Soal & Verifikasi</p>
+            <h1 className="text-2xl font-bold text-slate-900 mt-1">Bank Soal & Verifikasi</h1>
+            <div className="mt-2 inline-flex flex-wrap items-center gap-2 px-3 py-1 rounded-full bg-white border border-slate-200 text-xs text-slate-600">
+              <span>
+                Total: <strong className="text-slate-900">{counts.total} soal</strong>
+              </span>
+              <span>•</span>
+              <span>
+                Terverifikasi: <strong className="text-emerald-700">{counts.verified}</strong>
+              </span>
+              <span>•</span>
+              <span>
+                Belum Diverifikasi: <strong className="text-slate-700">{counts.unverified}</strong>
+              </span>
+              <span>•</span>
+              <span>
+                Perlu Perbaikan: <strong className="text-amber-700">{counts.fix}</strong>
+              </span>
+            </div>
+          </div>
 
-  return <div className="mt-8 space-y-8">
-    {message && <p role="status" className="rounded-lg border bg-white p-3 text-sm">{message}</p>}
-    <section className="grid gap-6 lg:grid-cols-2">
-      <form onSubmit={createSubject} className="rounded-2xl border bg-white p-5">
-        <h2 className="text-lg font-semibold">Tambah kategori</h2>
-        <div className="mt-4 grid gap-3 sm:grid-cols-2"><input name="code" required minLength={2} maxLength={32} placeholder="Kode, contoh BIO" className="rounded-lg border p-2" /><input name="name" required minLength={2} maxLength={120} placeholder="Nama kategori" className="rounded-lg border p-2" /></div>
-        <button disabled={busy} className="mt-3 rounded-lg bg-slate-900 px-4 py-2 text-sm text-white">Tambah kategori</button>
-        {!subjects.some(subject => subject.code === "GENERAL") || !subjects.some(subject => subject.code === "LOGIC") || !subjects.some(subject => subject.code === "PRACTICAL") ? <button type="button" disabled={busy} onClick={() => void createMappedCategories()} className="ml-2 rounded-lg border px-4 py-2 text-sm">Siapkan TWK/TIU/TKP</button> : null}
-        <ul className="mt-4 divide-y">{subjects.map(subject => <li key={subject.id} className="flex items-center justify-between gap-3 py-2 text-sm"><span>{subject.code} — {subject.name}</span><span className="space-x-3"><button type="button" disabled={busy} onClick={() => void editSubject(subject)} className="text-blue-700 underline">Edit</button><button type="button" disabled={busy} onClick={() => void removeSubject(subject)} className="text-red-700 underline">Hapus</button></span></li>)}</ul>
-      </form>
-      <form onSubmit={createTopic} className="rounded-2xl border bg-white p-5">
-        <h2 className="text-lg font-semibold">Tambah topik</h2>
-        <div className="mt-4 grid gap-3 sm:grid-cols-3"><select required value={subjectId} onChange={e => setSubjectId(e.target.value)} className="rounded-lg border p-2">{subjects.map(subject => <option key={subject.id} value={subject.id}>{subject.code}</option>)}</select><input required value={topicName} onChange={e => setTopicName(e.target.value)} placeholder="Nama topik" className="rounded-lg border p-2" /><input required value={topicSlug} onChange={e => setTopicSlug(e.target.value)} placeholder="slug-topik" className="rounded-lg border p-2" /></div>
-        <button disabled={busy || !subjects.length} className="mt-3 rounded-lg bg-slate-900 px-4 py-2 text-sm text-white">Tambah topik</button>
-        <ul className="mt-4 divide-y">{topics.map(topic => <li key={topic.id} className="flex items-center justify-between gap-3 py-2 text-sm"><span>{topic.name} <span className="text-slate-500">({topic.slug})</span></span><span className="space-x-3"><button type="button" disabled={busy} onClick={() => void editTopic(topic)} className="text-blue-700 underline">Edit</button><button type="button" disabled={busy} onClick={() => void removeTopic(topic)} className="text-red-700 underline">Hapus</button></span></li>)}</ul>
-      </form>
-    </section>
+          <div className="flex flex-wrap items-center gap-2.5">
+            {!hasAllCoreSubjects && (
+              <button
+                type="button"
+                onClick={() => void handleBootstrapSubjects()}
+                disabled={bootstrapping}
+                className="px-4 py-2 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-sm font-semibold hover:bg-amber-100 transition disabled:opacity-50"
+              >
+                {bootstrapping ? "Menyiapkan..." : "⚡ Siapkan TWK/TIU/TKP"}
+              </button>
+            )}
 
-    <form id="question-form" onSubmit={saveQuestion} className="rounded-2xl border bg-white p-5">
-      <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-lg font-semibold">{editingId ? "Edit soal" : "Buat soal"}</h2>{editingId && <button type="button" onClick={resetQuestion} className="text-sm text-blue-700 underline">Batal edit</button>}</div>
-      <div className="mt-4 grid gap-3 sm:grid-cols-4">
-        <select required value={subjectId} onChange={e => { setSubjectId(e.target.value); setTopicId(""); setCorrect(subjects.find(subject => subject.id === e.target.value)?.code === "PRACTICAL" ? "" : "A"); }} className="rounded-lg border p-2">{subjects.map(subject => <option key={subject.id} value={subject.id}>{subject.code} — {subject.name}</option>)}</select>
-        <select value={topicId} onChange={e => setTopicId(e.target.value)} className="rounded-lg border p-2"><option value="">Tanpa topik</option>{topics.map(topic => <option key={topic.id} value={topic.id}>{topic.name}</option>)}</select>
-        <select value={difficulty} onChange={e => setDifficulty(e.target.value)} className="rounded-lg border p-2"><option value="">Kesulitan</option>{[1,2,3,4,5].map(n => <option key={n} value={n}>{n}</option>)}</select>
-        <input type="number" min="0" max="1000" step="0.01" required value={points} onChange={e => setPoints(e.target.value)} className="rounded-lg border p-2" aria-label="Poin" />
+            <button
+              type="button"
+              onClick={() => setCsvModalOpen(true)}
+              className="px-4 py-2 rounded-xl bg-white border border-slate-200 text-slate-800 text-sm font-semibold hover:bg-slate-100 transition shadow-2xs"
+            >
+              ⤓ Impor CSV
+            </button>
+
+            <button
+              type="button"
+              onClick={openCreateDrawer}
+              disabled={subjects.length === 0}
+              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold transition disabled:opacity-50"
+            >
+              + Tambah Soal
+            </button>
+          </div>
+        </div>
+
+        {bannerMessage && (
+          <div
+            role="status"
+            className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-800"
+          >
+            {bannerMessage}
+          </div>
+        )}
+
+        {/* Filter & Search Bar */}
+        <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-2xs space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Cari teks soal, sumber_file, nomor, atau ID..."
+              className="w-full md:w-96 px-3.5 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 bg-white"
+            >
+              <option value="ALL">Semua Status Publish</option>
+              <option value="draft">Draft</option>
+              <option value="published">Published</option>
+              <option value="archived">Archived</option>
+            </select>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            {[
+              { id: "ALL", label: "Semua Kategori" },
+              { id: "GENERAL", label: "TWK (Wawasan Kebangsaan)" },
+              { id: "LOGIC", label: "TIU (Intelegensia Umum)" },
+              { id: "PRACTICAL", label: "TKP (Karakteristik Pribadi)" },
+            ].map((cat) => (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => setSubjectFilter(cat.id)}
+                className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition ${
+                  subjectFilter === cat.id
+                    ? "bg-indigo-600 border-indigo-600 text-white"
+                    : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
+                }`}
+              >
+                {cat.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {[
+              { id: "ALL", label: "Semua Status Review" },
+              { id: "TERVERIFIKASI", label: "● TERVERIFIKASI" },
+              { id: "BELUM DIVERIFIKASI", label: "BELUM DIVERIFIKASI" },
+              { id: "PERBAIKI", label: "PERBAIKI" },
+            ].map((st) => (
+              <button
+                key={st.id}
+                type="button"
+                onClick={() => setReviewFilter(st.id)}
+                className={`px-3 py-1 rounded-full text-xs font-semibold border transition ${
+                  reviewFilter === st.id
+                    ? "bg-slate-900 border-slate-900 text-white"
+                    : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50"
+                }`}
+              >
+                {st.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Data Table */}
+        <div className="bg-white border border-slate-200 rounded-2xl shadow-2xs overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  <th className="py-3 px-4">Sumber / No</th>
+                  <th className="py-3 px-4">Kategori</th>
+                  <th className="py-3 px-4">Cuplikan Pertanyaan</th>
+                  <th className="py-3 px-4">Kunci / Bobot</th>
+                  <th className="py-3 px-4">Publish</th>
+                  <th className="py-3 px-4">Status Review</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {filteredQuestions.map((q) => {
+                  const cat = CATEGORY_BADGE[q.subject_code] ?? {
+                    short: q.subject_code,
+                    full: q.subject_code,
+                    color: "bg-slate-100 text-slate-700 border-slate-200",
+                  };
+                  const isSelectedRow = editingQ?.id === q.id;
+                  const hasAllTkpWeights =
+                    q.subject_code === "PRACTICAL" &&
+                    q.options.length === 5 &&
+                    q.options.every((o) => o.option_weight !== null);
+
+                  return (
+                    <tr
+                      key={q.id}
+                      onClick={() => openEditDrawer(q)}
+                      className={`cursor-pointer transition ${
+                        isSelectedRow ? "bg-indigo-50/80" : "hover:bg-slate-50"
+                      }`}
+                    >
+                      <td className="py-3.5 px-4 font-mono text-xs text-slate-600 whitespace-nowrap">
+                        {q.source_file ? `${q.source_file} #${q.source_number ?? "-"}` : q.id.slice(0, 8)}
+                      </td>
+                      <td className="py-3.5 px-4 whitespace-nowrap">
+                        <span
+                          className={`px-2.5 py-0.5 rounded-md text-xs font-bold border ${cat.color}`}
+                        >
+                          {cat.short}
+                        </span>
+                      </td>
+                      <td className="py-3.5 px-4 max-w-md">
+                        <p className="text-slate-800 line-clamp-2 text-xs lg:text-sm">
+                          {q.question_text}
+                        </p>
+                      </td>
+                      <td className="py-3.5 px-4 whitespace-nowrap text-xs font-medium text-slate-700">
+                        {q.subject_code === "PRACTICAL" ? (
+                          hasAllTkpWeights ? (
+                            <span className="text-emerald-700 font-semibold">Bobot A–E (1–5)</span>
+                          ) : (
+                            <span className="text-rose-600">Bobot belum lengkap</span>
+                          )
+                        ) : q.correct_option_label ? (
+                          <span>Kunci: {q.correct_option_label}</span>
+                        ) : (
+                          <span className="text-slate-400">Belum diisi</span>
+                        )}
+                      </td>
+                      <td className="py-3.5 px-4 whitespace-nowrap">
+                        <span
+                          className={`px-2 py-0.5 rounded text-[11px] font-semibold uppercase ${
+                            q.status === "published"
+                              ? "bg-indigo-50 text-indigo-700"
+                              : "bg-slate-100 text-slate-600"
+                          }`}
+                        >
+                          {q.status}
+                        </span>
+                      </td>
+                      <td className="py-3.5 px-4 whitespace-nowrap">
+                        <span
+                          className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                            REVIEW_BADGE[q.review_status] ?? REVIEW_BADGE["BELUM DIVERIFIKASI"]
+                          }`}
+                        >
+                          {q.review_status}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+
+                {filteredQuestions.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="py-10 text-center text-sm text-slate-500">
+                      Tidak ada soal yang cocok dengan filter saat ini.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        {/* Collapsible Taxonomy Management (Subjects & Topics) */}
+        <details className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs">
+          <summary className="cursor-pointer text-sm font-bold text-slate-800">
+            Kelola Kategori & Topik ({subjects.length} kategori)
+          </summary>
+          {taxonomyMessage && (
+            <p className="mt-3 text-xs font-medium text-indigo-700">{taxonomyMessage}</p>
+          )}
+          <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-6">
+            <form onSubmit={(e) => void handleCreateSubject(e)} className="space-y-3">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Tambah Kategori
+              </h3>
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  name="code"
+                  required
+                  minLength={2}
+                  maxLength={32}
+                  placeholder="Kode (cth: GENERAL)"
+                  className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                />
+                <input
+                  name="name"
+                  required
+                  minLength={2}
+                  maxLength={120}
+                  placeholder="Nama kategori"
+                  className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                />
+              </div>
+              <button
+                type="submit"
+                className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white"
+              >
+                Tambah Kategori
+              </button>
+            </form>
+
+            <form onSubmit={(e) => void handleCreateTopic(e)} className="space-y-3">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Tambah Topik
+              </h3>
+              <div className="grid grid-cols-3 gap-2">
+                <select
+                  required
+                  value={topicSubjectId}
+                  onChange={(e) => setTopicSubjectId(e.target.value)}
+                  className="rounded-xl border border-slate-200 px-2 py-2 text-xs bg-white"
+                >
+                  {subjects.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.code}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  required
+                  value={topicName}
+                  onChange={(e) => setTopicName(e.target.value)}
+                  placeholder="Nama topik"
+                  className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                />
+                <input
+                  required
+                  value={topicSlug}
+                  onChange={(e) => setTopicSlug(e.target.value)}
+                  placeholder="slug-topik"
+                  className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={subjects.length === 0}
+                className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
+              >
+                Tambah Topik
+              </button>
+            </form>
+          </div>
+        </details>
       </div>
-      <textarea required minLength={5} maxLength={10000} value={questionText} onChange={e => setQuestionText(e.target.value)} placeholder="Teks pertanyaan" className="mt-3 min-h-28 w-full rounded-lg border p-3" />
-      <label className="mt-3 block text-sm">Gambar soal (JPG, PNG, WebP; maks 5 MB)<input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={e => void uploadQuestionImage(e.target.files?.[0])} className="mt-1 block w-full rounded-lg border p-2" /></label>
-      {questionImagePath && <p className="mt-1 break-all text-xs text-slate-500">Gambar terpasang: {questionImagePath}</p>}
-      <div className="mt-3 grid gap-3 sm:grid-cols-2">{options.map((value, index) => <div key={index} className="flex items-center gap-2"><label className="flex min-w-0 flex-1 items-center gap-2"><span className="w-5 font-semibold">{String.fromCharCode(65 + index)}</span><input value={value} onChange={e => setOptions(current => current.map((text, i) => i === index ? e.target.value : text))} placeholder={`Opsi ${String.fromCharCode(65 + index)}${index < 2 ? " (wajib)" : " (opsional)"}`} className="min-w-0 flex-1 rounded-lg border p-2" /></label><input type="number" min="0" max="1000" step="0.01" value={optionWeights[index]} onChange={e => setOptionWeights(current => current.map((weight, i) => i === index ? e.target.value : weight))} aria-label={`Bobot opsi ${String.fromCharCode(65 + index)}`} placeholder="Bobot" className="w-20 rounded-lg border p-2" /></div>)}</div>
-      <div className="mt-3 grid gap-3 sm:grid-cols-3"><label className="text-sm">{subjects.find(subject => subject.id === subjectId)?.code === "PRACTICAL" ? "Kunci opsional (TKP)" : "Jawaban benar"}<select required={subjects.find(subject => subject.id === subjectId)?.code !== "PRACTICAL"} value={correct} onChange={e => setCorrect(e.target.value)} className="mt-1 block w-full rounded-lg border p-2">{subjects.find(subject => subject.id === subjectId)?.code === "PRACTICAL" && <option value="">Tidak ada kunci tunggal</option>}{options.map((value, index) => value.trim() && <option key={index} value={String.fromCharCode(65 + index)}>{String.fromCharCode(65 + index)}</option>)}</select></label><select value={status} onChange={e => setStatus(e.target.value as Question["status"])} className="rounded-lg border p-2"><option value="draft">Draft</option><option value="published">Terbitkan</option><option value="archived">Arsip</option></select><textarea value={explanation} onChange={e => setExplanation(e.target.value)} placeholder="Pembahasan (opsional)" className="min-h-12 rounded-lg border p-2" /></div>
-      <div className="mt-3 grid gap-3 sm:grid-cols-2"><label className="text-sm">Status review manusia<select value={reviewStatus} onChange={e => setReviewStatus(e.target.value as Question["review_status"])} className="mt-1 block w-full rounded-lg border p-2"><option value="BELUM DIVERIFIKASI">Belum diverifikasi</option><option value="PERBAIKI">Perbaiki</option><option value="TERVERIFIKASI">Terverifikasi</option></select></label><textarea value={reviewNote} onChange={e => setReviewNote(e.target.value)} placeholder="Catatan reviewer / usulan koreksi" className="min-h-12 rounded-lg border p-2" /></div>
-      <button disabled={busy || !subjects.length} className="mt-4 rounded-lg bg-blue-700 px-5 py-2 font-semibold text-white">{busy ? "Menyimpan…" : "Simpan soal"}</button>
-    </form>
 
-    <section className="rounded-2xl border bg-white p-5">
-      <h2 className="text-lg font-semibold">Impor CSV dengan pratinjau</h2>
-      <p className="mt-1 text-sm text-slate-600">Header UTF-8: sumber_file, nomor, kategori (TWK/TIU/TKP), soal, opsi_a–opsi_e, kunci, pembahasan, poin_a–poin_e, status, catatan. TKP tanpa kunci tunggal; poin kosong masih draft dan wajib lengkap saat publish.</p>
-      <textarea value={csv} onChange={e => { setCsv(e.target.value); setPreview(null); }} placeholder="sumber_file,nomor,kategori,soal,opsi_a,opsi_b,opsi_c,opsi_d,opsi_e,kunci,pembahasan,poin_a,poin_b,poin_c,poin_d,poin_e,status,catatan" className="mt-3 min-h-32 w-full rounded-lg border p-3 font-mono text-sm" />
-      <div className="mt-3 flex gap-3"><button type="button" disabled={busy || !csv.trim()} onClick={() => void inspectCsv(true)} className="rounded-lg border px-4 py-2 text-sm">Validasi & pratinjau</button><button type="button" disabled={busy || !preview || preview.validCount === 0} onClick={() => void inspectCsv(false)} className="rounded-lg bg-blue-700 px-4 py-2 text-sm text-white">Konfirmasi & impor valid</button></div>
-      {preview && <div className="mt-4 space-y-2 text-sm"><p>{preview.validCount} valid · {preview.rejectedCount} ditolak · {preview.duplicateCount} duplikat</p>{preview.errors.map(error => <p key={`${error.rowNumber}-${error.message}`} className="text-red-700">Baris {error.rowNumber}: {error.message}</p>)}{preview.duplicates.map(duplicate => <p key={`${duplicate.rowNumber}-${duplicate.reason}`} className="text-amber-700">Baris {duplicate.rowNumber}: duplikat — {duplicate.reason}</p>)}{preview.preview.map(row => <div key={row.rowNumber} className="rounded bg-slate-50 p-2"><p className="truncate">Baris {row.rowNumber} · {row.sourceFile} #{row.sourceNumber} · {row.category} · kunci {row.correctOptionLabel ?? "—"}</p><p className="truncate text-slate-600">{row.questionText}</p><p className="text-xs text-slate-500">{row.reviewStatus}{row.reviewNote ? ` · ${row.reviewNote}` : ""}</p></div>)}</div>}
-    </section>
+      {/* Slide-Over Drawer */}
+      {editingQ && (
+        <div className="fixed inset-0 z-40 flex justify-end bg-slate-900/30 backdrop-blur-[1px]">
+          <div className="relative w-full max-w-2xl bg-white h-full shadow-2xl border-l border-slate-200 flex flex-col">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <p className="text-xs font-medium text-slate-500">
+                  {isNewQuestion ? "Soal Baru" : "Edit Soal"} •{" "}
+                  {CATEGORY_BADGE[editingQ.subject_code]?.full ?? editingQ.subject_code}
+                </p>
+                <h2 className="text-lg font-bold text-slate-900">Detail & Verifikasi Soal</h2>
+              </div>
+              <div className="flex items-center gap-2">
+                <span
+                  className={`px-2.5 py-1 rounded-full text-xs font-bold border ${
+                    REVIEW_BADGE[editingQ.review_status]
+                  }`}
+                >
+                  {editingQ.review_status}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setEditingQ(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
 
-    <section className="overflow-hidden rounded-2xl border bg-white">
-      <h2 className="p-5 text-lg font-semibold">Soal terbaru</h2>
-      <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead className="border-y bg-slate-50"><tr><th className="px-4 py-3">Pertanyaan</th><th className="px-4 py-3">Status</th><th className="px-4 py-3">Review</th><th className="px-4 py-3">Poin</th><th className="px-4 py-3">Aksi</th></tr></thead><tbody>{questions.map(question => <tr key={question.id} className="border-b last:border-0"><td className="max-w-xl truncate px-4 py-3">{question.question_text}</td><td className="px-4 py-3">{question.status}</td><td className="px-4 py-3">{question.review_status}</td><td className="px-4 py-3">{question.points}</td><td className="space-x-3 px-4 py-3"><button disabled={busy} onClick={() => void editQuestion(question.id)} className="text-blue-700 underline">Edit</button>{question.status !== "archived" && <button disabled={busy} onClick={() => void archiveQuestion(question)} className="text-red-700 underline">Arsip</button>}</td></tr>)}{questions.length === 0 && <tr><td colSpan={5} className="p-6 text-center text-slate-500">Belum ada soal.</td></tr>}</tbody></table></div>
-    </section>
-  </div>;
+            <div className="flex-1 overflow-y-auto p-6 space-y-5">
+              {drawerError && (
+                <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs font-medium text-rose-700">
+                  {drawerError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="col-span-2">
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Kategori</label>
+                  <select
+                    value={editingQ.subject_id}
+                    onChange={(e) => {
+                      const nextSubj = subjects.find((s) => s.id === e.target.value);
+                      setEditingQ({
+                        ...editingQ,
+                        subject_id: e.target.value,
+                        subject_code: nextSubj?.code ?? "",
+                        topic_id: null,
+                        correct_option_label:
+                          nextSubj?.code === "PRACTICAL" ? null : editingQ.correct_option_label ?? "A",
+                      });
+                    }}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white"
+                  >
+                    {subjects.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.code} — {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Topik</label>
+                  <select
+                    value={editingQ.topic_id ?? ""}
+                    onChange={(e) =>
+                      setEditingQ({ ...editingQ, topic_id: e.target.value || null })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white"
+                  >
+                    <option value="">Tanpa topik</option>
+                    {topics.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Poin Soal</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={1000}
+                    step="0.5"
+                    value={editingQ.points}
+                    onChange={(e) =>
+                      setEditingQ({ ...editingQ, points: Number(e.target.value) })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Status Review
+                  </label>
+                  <select
+                    value={editingQ.review_status}
+                    onChange={(e) =>
+                      setEditingQ({
+                        ...editingQ,
+                        review_status: e.target.value as AdminQuestionItem["review_status"],
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"
+                  >
+                    <option value="BELUM DIVERIFIKASI">BELUM DIVERIFIKASI</option>
+                    <option value="PERBAIKI">PERBAIKI</option>
+                    <option value="TERVERIFIKASI">TERVERIFIKASI</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Status Publikasi
+                  </label>
+                  <select
+                    value={editingQ.status}
+                    onChange={(e) =>
+                      setEditingQ({
+                        ...editingQ,
+                        status: e.target.value as AdminQuestionItem["status"],
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"
+                  >
+                    <option value="draft">Draft</option>
+                    <option value="published">Published</option>
+                    <option value="archived">Archived</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Teks Pertanyaan
+                </label>
+                <textarea
+                  rows={4}
+                  value={editingQ.question_text}
+                  onChange={(e) => setEditingQ({ ...editingQ, question_text: e.target.value })}
+                  className="w-full p-3 rounded-xl border border-slate-200 text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Gambar Ilustrasi (opsional; JPG/PNG/WebP maks. 5MB)
+                </label>
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  disabled={uploadingImage}
+                  onChange={(e) => void handleUploadImage(e.target.files?.[0])}
+                  className="block w-full text-xs text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-slate-100 file:px-3 file:py-1.5 file:text-xs file:font-semibold"
+                />
+                {editingQ.question_image_path && (
+                  <p className="mt-1 text-[11px] font-mono text-slate-500 break-all">
+                    Terpasang: {editingQ.question_image_path}
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-2.5">
+                <label className="block text-xs font-bold text-slate-700">
+                  {editingQ.subject_code === "PRACTICAL"
+                    ? "Pilihan Jawaban & Bobot Poin TKP (1 s.d. 5)"
+                    : "Pilihan Jawaban & Kunci Benar"}
+                </label>
+
+                {editingQ.options.map((opt, idx) => (
+                  <div key={opt.option_label} className="flex items-start gap-2.5">
+                    <span className="mt-2 w-7 h-7 rounded-lg bg-slate-100 text-slate-700 text-xs font-bold flex items-center justify-center shrink-0">
+                      {opt.option_label}
+                    </span>
+
+                    <textarea
+                      rows={2}
+                      value={opt.option_text}
+                      onChange={(e) => {
+                        const nextOpts = [...editingQ.options];
+                        nextOpts[idx] = { ...opt, option_text: e.target.value };
+                        setEditingQ({ ...editingQ, options: nextOpts });
+                      }}
+                      className="flex-1 p-2.5 rounded-xl border border-slate-200 text-xs lg:text-sm"
+                    />
+
+                    {editingQ.subject_code === "PRACTICAL" ? (
+                      <div className="w-24 shrink-0">
+                        <input
+                          type="number"
+                          min={1}
+                          max={5}
+                          placeholder="Bobot"
+                          value={opt.option_weight ?? ""}
+                          onChange={(e) => {
+                            const val = e.target.value === "" ? null : Number(e.target.value);
+                            const nextOpts = [...editingQ.options];
+                            nextOpts[idx] = { ...opt, option_weight: val };
+                            setEditingQ({ ...editingQ, options: nextOpts });
+                          }}
+                          className="w-full px-2.5 py-2 rounded-xl border border-slate-200 text-xs font-bold text-center"
+                        />
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditingQ({ ...editingQ, correct_option_label: opt.option_label })
+                        }
+                        className={`mt-1 px-3 py-1.5 rounded-xl text-xs font-bold border shrink-0 transition ${
+                          editingQ.correct_option_label === opt.option_label
+                            ? "bg-emerald-600 border-emerald-600 text-white"
+                            : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50"
+                        }`}
+                      >
+                        {editingQ.correct_option_label === opt.option_label ? "✓ Kunci" : "Set Kunci"}
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Pembahasan & Analisis
+                </label>
+                <textarea
+                  rows={3}
+                  value={editingQ.explanation ?? ""}
+                  onChange={(e) => setEditingQ({ ...editingQ, explanation: e.target.value })}
+                  placeholder="Tuliskan penjelasan kunci jawaban atau distribusi skor TKP..."
+                  className="w-full p-3 rounded-xl border border-slate-200 text-sm leading-relaxed"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Catatan Review Internal (Opsional)
+                </label>
+                <input
+                  type="text"
+                  value={editingQ.review_note ?? ""}
+                  onChange={(e) => setEditingQ({ ...editingQ, review_note: e.target.value })}
+                  placeholder="Misal: Cek kembali redaksi opsi D..."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingQ(null)}
+                disabled={isSaving}
+                className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-100"
+              >
+                Batal
+              </button>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleSaveQuestion()}
+                  disabled={isSaving || uploadingImage}
+                  className="px-4 py-2 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-50"
+                >
+                  Simpan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSaveQuestion("TERVERIFIKASI", true)}
+                  disabled={isSaving || uploadingImage}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition disabled:opacity-50"
+                >
+                  {isSaving ? "Menyimpan..." : "✓ Set Terverifikasi & Publish"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* CSV Import Modal */}
+      {csvModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-xl w-full p-6 shadow-xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-bold text-slate-900">Impor Bank Soal dari CSV</h3>
+              <button
+                type="button"
+                onClick={() => setCsvModalOpen(false)}
+                className="text-slate-400 hover:text-slate-700"
+              >
+                ✕
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-500 leading-relaxed">
+              Header wajib:{" "}
+              <code className="bg-slate-100 px-1.5 py-0.5 rounded text-slate-700">
+                sumber_file, nomor, kategori, soal, opsi_a..opsi_e, kunci, pembahasan, poin_a..poin_e, status, catatan
+              </code>
+              . Semua soal hasil impor akan masuk sebagai <strong>Draft</strong>.
+            </p>
+
+            <div className="border-2 border-dashed border-slate-200 rounded-xl p-5 text-center bg-slate-50">
+              <input
+                type="file"
+                accept=".csv,text/csv"
+                onChange={(e) => void handleCsvFileChange(e)}
+                className="block w-full text-xs text-slate-600 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-indigo-600 file:text-white hover:file:bg-indigo-700"
+              />
+              {csvFileName && (
+                <p className="text-xs font-medium text-slate-700 mt-2">
+                  File terpilih: <strong>{csvFileName}</strong>
+                </p>
+              )}
+            </div>
+
+            {csvError && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                {csvError}
+              </div>
+            )}
+
+            {csvPreview && (
+              <div className="space-y-3">
+                <div className="grid grid-cols-3 gap-3 text-center">
+                  <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200">
+                    <span className="text-[11px] font-bold text-emerald-700 uppercase">
+                      Valid (Siap Impor)
+                    </span>
+                    <p className="text-2xl font-extrabold text-emerald-800 mt-0.5">
+                      {csvPreview.validCount}
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200">
+                    <span className="text-[11px] font-bold text-amber-700 uppercase">
+                      Duplikat Dilewati
+                    </span>
+                    <p className="text-2xl font-extrabold text-amber-800 mt-0.5">
+                      {csvPreview.duplicateCount}
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200">
+                    <span className="text-[11px] font-bold text-rose-700 uppercase">
+                      Ditolak / Error
+                    </span>
+                    <p className="text-2xl font-extrabold text-rose-800 mt-0.5">
+                      {csvPreview.rejectedCount}
+                    </p>
+                  </div>
+                </div>
+
+                {csvPreview.errors && csvPreview.errors.length > 0 && (
+                  <div className="max-h-32 overflow-y-auto p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-rose-700 space-y-1">
+                    {csvPreview.errors.slice(0, 10).map((e, idx) => (
+                      <p key={idx}>
+                        {e.rowNumber ? `Baris ${e.rowNumber}: ` : ""}
+                        {e.message}
+                      </p>
+                    ))}
+                  </div>
+                )}
+
+                {csvPreview.duplicates && csvPreview.duplicates.length > 0 && (
+                  <div className="max-h-28 overflow-y-auto p-3 rounded-xl bg-amber-50/60 border border-amber-200 text-xs text-amber-800 space-y-1">
+                    {csvPreview.duplicates.slice(0, 10).map((d, idx) => (
+                      <p key={idx}>
+                        Baris {d.rowNumber}: duplikat — {d.reason}
+                      </p>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => void handleRunCsvImport(true)}
+                disabled={csvLoading || !csvText}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+              >
+                {csvLoading ? "Memeriksa..." : "1. Cek Preview Validasi"}
+              </button>
+
+              {csvPreview && csvPreview.validCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void handleRunCsvImport(false)}
+                  disabled={csvLoading}
+                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold disabled:opacity-50"
+                >
+                  {csvLoading
+                    ? "Mengimpor..."
+                    : `2. Konfirmasi Impor (${csvPreview.validCount} Soal)`}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
 }
+
+export default AdminQuestionBank;
