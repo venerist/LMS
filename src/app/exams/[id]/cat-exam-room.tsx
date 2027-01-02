@@ -365,15 +365,25 @@ export function CatExamRoom({
           </div>
 
           <div className="max-w-none mb-8">
-            <p className="text-base lg:text-[17px] leading-relaxed text-slate-800 whitespace-pre-line">
-              {currentQuestion.question_text}
-            </p>
+            {currentQuestion.question_text ? (
+              <p className="text-base lg:text-[17px] leading-relaxed text-slate-800 whitespace-pre-line">
+                {currentQuestion.question_text}
+              </p>
+            ) : currentQuestion.question_image_url ? (
+              <p className="text-sm font-medium text-slate-600">
+                Perhatikan gambar soal berikut, lalu pilih jawaban A–E yang paling tepat.
+              </p>
+            ) : (
+              <p className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-xl p-3">
+                Konten gambar soal belum tersedia.
+              </p>
+            )}
             {currentQuestion.question_image_url && (
               <div className="mt-4">
                 <img
                   src={currentQuestion.question_image_url}
                   alt={`Ilustrasi Soal ${currentQuestion.position}`}
-                  className="max-h-80 rounded-xl border border-slate-200 object-contain bg-slate-50 p-2"
+                  className="w-full max-h-[420px] rounded-xl border border-slate-200 object-contain bg-white p-2"
                 />
               </div>
             )}
@@ -404,10 +414,14 @@ export function CatExamRoom({
                   </span>
                   <span
                     className={`text-sm lg:text-[15px] leading-relaxed pt-1 flex-1 whitespace-pre-wrap ${
-                      isSelected ? "text-slate-900 font-medium" : "text-slate-700"
+                      isSelected
+                        ? "text-slate-900 font-medium"
+                        : opt.text
+                        ? "text-slate-700"
+                        : "text-slate-400 italic"
                     }`}
                   >
-                    {opt.text}
+                    {opt.text || `Pilih opsi ${opt.label} sesuai gambar di atas`}
                   </span>
                 </button>
               );

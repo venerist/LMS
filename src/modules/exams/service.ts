@@ -32,10 +32,10 @@ export async function getAttemptQuestions(supabase: SupabaseClient, attemptId: s
     const admin = createAdminClient();
     await Promise.all(
       exam.questions.map(async (q) => {
-        if (!q.question_image_path) return;
+        if (!q.question_image_path || !q.question_image_path.startsWith("questions/")) return;
         const { data: signed } = await admin.storage
           .from("question-media")
-          .createSignedUrl(q.question_image_path, 3600);
+          .createSignedUrl(q.question_image_path, 4 * 60 * 60);
         q.question_image_url = signed?.signedUrl ?? null;
       })
     );

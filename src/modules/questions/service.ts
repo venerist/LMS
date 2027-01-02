@@ -251,6 +251,24 @@ export async function listAdminQuestionsDetailed(params: {
     }
   }
 
+  const signedUrlByPath = new Map<string, string>();
+  const uniquePaths = Array.from(
+    new Set(
+      rows
+        .map((q) => q.question_image_path)
+        .filter((p): p is string => Boolean(p && p.startsWith("questions/")))
+    )
+  );
+  if (uniquePaths.length > 0) {
+    const storage = admin.storage.from("question-media");
+    await Promise.all(
+      uniquePaths.map(async (path) => {
+        const { data: signed } = await storage.createSignedUrl(path, 3600);
+        if (signed?.signedUrl) signedUrlByPath.set(path, signed.signedUrl);
+      })
+    );
+  }
+
   const items = rows.map((q) => {
     const opts = optionsByQuestion.get(q.id) ?? [];
     const key = keyByQuestion.get(q.id);
@@ -263,8 +281,8 @@ export async function listAdminQuestionsDetailed(params: {
       question_text: q.question_text,
       question_image_path: q.question_image_path,
       question_image_url: q.question_image_path
-  ? imageUrlByPath.get(q.question_image_path) ?? null
-  : null,
+        ? (signedUrlByPath.get(q.question_image_path) ?? null)
+        : null,
       difficulty: q.difficulty,
       points: Number(q.points),
       status: q.status as "draft" | "published" | "archived",

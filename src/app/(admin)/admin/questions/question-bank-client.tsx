@@ -18,6 +18,7 @@ export type AdminQuestionItem = {
   topic_id: string | null;
   question_text: string;
   question_image_path: string | null;
+  question_image_url?: string | null;
   difficulty: number | null;
   points: number;
   status: "draft" | "published" | "archived";
