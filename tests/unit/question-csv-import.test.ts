@@ -4,6 +4,7 @@ import {
   buildImportErrorReportCsv,
   CSV_TEMPLATE_CONTENT,
   findQuestionCsvDuplicates,
+  resolveSubjectMappingErrors,
   validateQuestionCsv,
 } from "../../src/modules/questions/csv-import";
 
@@ -108,4 +109,73 @@ test("buildImportErrorReportCsv escapes quotes and commas safely", () => {
   assert.match(report, /^row_number,type,detail/);
   assert.match(report, /3,error,"Bad value, expected ""A-E"""/);
   assert.match(report, /4,duplicate,source_file \+ nomor berulang dalam CSV/);
+});
+
+test("preview validates 91-row CSV across TWK, TIU, and TKP and reports missing LOGIC per row", () => {
+  const stdHeader =
+    "question_code,category,subcategory,question_type,question_text,option_a,option_b,option_c,option_d,option_e,correct_answer,explanation,difficulty,status";
+  const rows: string[] = [stdHeader];
+
+  for (let i = 1; i <= 30; i++) {
+    rows.push(
+      `TWK-${String(i).padStart(3, "0")},TWK,Pancasila,TWK,"Pertanyaan TWK nomor ${i}",Opsi A${i},Opsi B${i},Opsi C${i},Opsi D${i},Opsi E${i},B,"Pembahasan TWK ${i}",2,DRAFT`
+    );
+  }
+  for (let i = 1; i <= 31; i++) {
+    rows.push(
+      `TIU-${String(i).padStart(3, "0")},TIU,Silogisme,TIU,"Pertanyaan TIU nomor ${i}",Opsi A${i},Opsi B${i},Opsi C${i},Opsi D${i},Opsi E${i},D,"Pembahasan TIU ${i}",3,DRAFT`
+    );
+  }
+  for (let i = 1; i <= 30; i++) {
+    rows.push(
+      `TKP-${String(i).padStart(3, "0")},TKP,Pelayanan Publik,TKP,"Pertanyaan TKP nomor ${i}",Opsi A${i},Opsi B${i},Opsi C${i},Opsi D${i},Opsi E${i},"A:1;B:2;C:3;D:4;E:5","Pembahasan TKP ${i}",2,DRAFT`
+    );
+  }
+
+  const parsed = validateQuestionCsv(rows.join("\n"));
+  assert.equal(parsed.totalRows, 91);
+  assert.equal(parsed.errors.length, 0);
+  assert.equal(parsed.validRows.length, 91);
+  assert.equal(findQuestionCsvDuplicates(parsed.validRows).length, 0);
+
+  // Verify exact counts per internal subject mapping & DRAFT status preserved
+  assert.equal(parsed.validRows.filter((r) => r.subjectCode === "GENERAL").length, 30);
+  assert.equal(parsed.validRows.filter((r) => r.subjectCode === "LOGIC").length, 31);
+  assert.equal(parsed.validRows.filter((r) => r.subjectCode === "PRACTICAL").length, 30);
+  assert.ok(parsed.validRows.every((r) => r.reviewStatus === "BELUM DIVERIFIKASI"));
+
+  // Missing LOGIC produces 31 specific per-row errors
+  const missingLogicErrors = resolveSubjectMappingErrors(parsed.validRows, ["GENERAL", "PRACTICAL"]);
+  assert.equal(missingLogicErrors.length, 31);
+  assert.match(missingLogicErrors[0].message, /\[TIU-001\].*LOGIC/);
+
+  // With all 3 core subjects seeded, 0 mapping errors remain
+  const completeErrors = resolveSubjectMappingErrors(parsed.validRows, [
+    "GENERAL",
+    "LOGIC",
+    "PRACTICAL",
+  ]);
+  assert.equal(completeErrors.length, 0);
+});
+
+test("supports image-based TIU questions without placeholder text and rejects invalid image paths", () => {
+  const headerWithImage =
+    "question_code,category,subcategory,question_type,question_text,question_image_path,option_a,option_b,option_c,option_d,option_e,correct_answer,explanation,difficulty,status";
+  const csv = [
+    headerWithImage,
+    "TIU-063,TIU,Figural,TIU,,questions/tiu-063.png,,,,,,E,,2,DRAFT",
+    "TIU-064,TIU,Figural,TIU,,../etc/passwd.png,,,,,,C,,2,DRAFT",
+    "TIU-065,TIU,Figural,TIU,,,,,,,,C,,2,DRAFT",
+  ].join("\n");
+
+  const result = validateQuestionCsv(csv);
+  assert.equal(result.totalRows, 3);
+  assert.equal(result.validRows.length, 1);
+  assert.equal(result.validRows[0].questionCode, "TIU-063");
+  assert.equal(result.validRows[0].questionText, "");
+  assert.equal(result.validRows[0].questionImagePath, "questions/tiu-063.png");
+  assert.equal(result.validRows[0].correctOptionLabel, "E");
+  assert.equal(result.errors.length, 2);
+  assert.match(result.errors[0].message, /question_image_path tidak valid/);
+  assert.match(result.errors[1].message, /question_text wajib diisi/);
 });

@@ -738,10 +738,23 @@ export function AdminQuestionBank({
                         </span>
                       </td>
                       <td className="py-3.5 px-4 max-w-md">
-                        <p className="text-slate-800 line-clamp-2 text-xs lg:text-sm">
-                          {q.question_text}
-                        </p>
-                      </td>
+  {q.question_image_url ? (
+    <div className="space-y-1.5">
+      <img
+        src={q.question_image_url}
+        alt={`Ilustrasi ${q.source_number ?? "soal"}`}
+        className="max-h-24 max-w-48 rounded-lg border border-slate-200 bg-white object-contain"
+      />
+      <span className="text-[11px] text-indigo-600 font-medium">
+        Soal berbasis gambar
+      </span>
+    </div>
+  ) : (
+    <p className="text-slate-800 line-clamp-2 text-xs lg:text-sm">
+      {q.question_text || "Belum ada teks pertanyaan"}
+    </p>
+  )}
+</td>
                       <td className="py-3.5 px-4 whitespace-nowrap text-xs font-medium text-slate-700">
                         {q.subject_code === "PRACTICAL" ? (
                           hasAllTkpWeights ? (
@@ -1159,10 +1172,19 @@ export function AdminQuestionBank({
                   className="block w-full text-xs text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-slate-100 file:px-3 file:py-1.5 file:text-xs file:font-semibold"
                 />
                 {editingQ.question_image_path && (
-                  <p className="mt-1 text-[11px] font-mono text-slate-500 break-all">
-                    Terpasang: {editingQ.question_image_path}
-                  </p>
-                )}
+  <div className="mt-3 space-y-2">
+    {editingQ.question_image_url && (
+      <img
+        src={editingQ.question_image_url}
+        alt="Preview gambar pertanyaan"
+        className="max-h-72 w-full rounded-xl border border-slate-200 bg-slate-50 object-contain p-2"
+      />
+    )}
+    <p className="text-[11px] font-mono text-slate-500 break-all">
+      Terpasang: {editingQ.question_image_path}
+    </p>
+  </div>
+)}
               </div>
 
               <div className="space-y-2.5">

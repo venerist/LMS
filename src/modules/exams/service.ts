@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { ApiError } from "@/lib/errors/api-error";
 
 export async function startExamAttempt(supabase: SupabaseClient, packageId: string) {
@@ -20,6 +21,26 @@ export async function getAttemptQuestions(supabase: SupabaseClient, attemptId: s
   if (error) {
     throw new ApiError("Unable to load exam questions", 403, "ATTEMPT_UNAVAILABLE");
   }
+
+  // Generate short-lived signed URLs for image-based questions strictly AFTER
+  // get_attempt_questions has verified attempt ownership and active status.
+  const exam = data as {
+    questions?: Array<{ question_image_path?: string | null; question_image_url?: string | null }>;
+  } | null;
+
+  if (exam?.questions && exam.questions.some((q) => Boolean(q.question_image_path))) {
+    const admin = createAdminClient();
+    await Promise.all(
+      exam.questions.map(async (q) => {
+        if (!q.question_image_path) return;
+        const { data: signed } = await admin.storage
+          .from("question-media")
+          .createSignedUrl(q.question_image_path, 3600);
+        q.question_image_url = signed?.signedUrl ?? null;
+      })
+    );
+  }
+
   return data;
 }
 

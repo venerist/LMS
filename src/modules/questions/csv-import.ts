@@ -12,6 +12,7 @@ export interface ParsedCsvRow {
   subcategory: string | null;
   subjectCode: "GENERAL" | "LOGIC" | "PRACTICAL";
   questionText: string;
+  questionImagePath: string | null;
   options: Array<{ option_label: OptionLabel; option_text: string; option_weight: number | null }>;
   correctOptionLabel: OptionLabel | null;
   explanation: string | null;
@@ -19,6 +20,8 @@ export interface ParsedCsvRow {
   reviewStatus: ImportReviewStatus;
   reviewNote: string | null;
 }
+
+const IMAGE_PATH_PATTERN = /^questions\/[a-zA-Z0-9._-]+\.(jpg|jpeg|png|webp)$/i;
 
 export interface CsvImportValidationResult {
   format: ImportFormat;
@@ -193,12 +196,12 @@ export function findQuestionCsvDuplicates(rows: ParsedCsvRow[]) {
       });
       continue;
     }
-    if (questionTexts.has(questionKey)) {
+    if (questionKey && questionTexts.has(questionKey)) {
       duplicates.push({ rowNumber: row.rowNumber, reason: "teks soal berulang dalam CSV" });
       continue;
     }
     sourceKeys.add(sourceKey);
-    questionTexts.add(questionKey);
+    if (questionKey) questionTexts.add(questionKey);
   }
 
   return duplicates;
@@ -248,9 +251,29 @@ function validateStandardCsv(
     const category = rawType as keyof typeof CATEGORY_MAP;
     const subcategory = get("subcategory") || null;
     const questionText = get("question_text");
+    const rawImagePath = get("question_image_path");
 
-    if (!questionCode || !questionText) {
-      errors.push({ rowNumber, message: "question_code dan question_text wajib diisi" });
+    let questionImagePath: string | null = null;
+    if (rawImagePath) {
+      if (!IMAGE_PATH_PATTERN.test(rawImagePath)) {
+        errors.push({
+          rowNumber,
+          message: `question_image_path tidak valid: "${rawImagePath}" (harus berbentuk questions/<nama-file>.png|jpg|webp)`,
+        });
+        continue;
+      }
+      questionImagePath = rawImagePath;
+    }
+
+    if (!questionCode) {
+      errors.push({ rowNumber, message: "question_code wajib diisi" });
+      continue;
+    }
+    if (!questionText && !questionImagePath) {
+      errors.push({
+        rowNumber,
+        message: "question_text wajib diisi (atau sertakan question_image_path yang valid untuk soal berbasis gambar)",
+      });
       continue;
     }
     if (!CATEGORY_MAP[category]) {
@@ -269,7 +292,7 @@ function validateStandardCsv(
     let badOption = false;
     for (const label of OPTION_LABELS) {
       const optionText = get(`option_${label.toLowerCase()}`);
-      if (!optionText) {
+      if (!optionText && !questionImagePath) {
         errors.push({ rowNumber, message: `option_${label.toLowerCase()} wajib diisi` });
         badOption = true;
         break;
@@ -296,8 +319,10 @@ function validateStandardCsv(
     }
     if (badOption) continue;
 
-    const normalizedOptions = options.map((option) => normalizeQuestionText(option.option_text));
-    if (new Set(normalizedOptions).size !== normalizedOptions.length) {
+    const nonEmptyOptions = options
+      .map((option) => normalizeQuestionText(option.option_text))
+      .filter((t) => t.length > 0);
+    if (nonEmptyOptions.length > 0 && new Set(nonEmptyOptions).size !== nonEmptyOptions.length) {
       errors.push({ rowNumber, message: "Opsi dalam satu soal tidak boleh kembar" });
       continue;
     }
@@ -363,13 +388,14 @@ function validateStandardCsv(
 
     validRows.push({
       rowNumber,
-      sourceFile: "CSV_IMPORT",
+      sourceFile: get("source_file") || "CSV_IMPORT",
       sourceNumber: questionCode,
       questionCode,
       category,
       subcategory,
       subjectCode,
       questionText,
+      questionImagePath,
       options,
       correctOptionLabel,
       explanation: get("explanation") || null,
@@ -503,6 +529,7 @@ function validateLegacyCsv(
       subcategory: null,
       subjectCode,
       questionText,
+      questionImagePath: null,
       options,
       correctOptionLabel,
       explanation: get("pembahasan") || null,
@@ -555,6 +582,34 @@ export function validateQuestionCsv(csvText: string): CsvImportValidationResult 
   return isStandardFormat
     ? validateStandardCsv(records, headers)
     : validateLegacyCsv(records, headers);
+}
+
+/**
+ * Validates that every parsed CSV row maps to an existing internal subject code
+ * in `public.subjects` (TWK -> GENERAL, TIU -> LOGIC, TKP -> PRACTICAL).
+ * Returns specific per-row errors without skipping or loosening validation.
+ */
+export function resolveSubjectMappingErrors(
+  rows: ParsedCsvRow[],
+  availableSubjectCodes: Iterable<string>
+): Array<{ rowNumber: number; message: string }> {
+  const normalized = new Set<string>();
+  for (const code of availableSubjectCodes) {
+    const trimmed = code.trim().toUpperCase();
+    if (trimmed) normalized.add(trimmed);
+  }
+
+  const errors: Array<{ rowNumber: number; message: string }> = [];
+  for (const row of rows) {
+    const requiredCode = row.subjectCode.trim().toUpperCase();
+    if (!normalized.has(requiredCode)) {
+      errors.push({
+        rowNumber: row.rowNumber,
+        message: `[${row.questionCode}] Kategori ${row.category} belum tersedia di tabel subjects (butuh subject "${requiredCode}"). Jalankan migrasi 20261231012000_seed_core_subjects.sql atau klik "Siapkan TWK/TIU/TKP".`,
+      });
+    }
+  }
+  return errors;
 }
 
 /**

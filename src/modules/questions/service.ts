@@ -7,7 +7,11 @@ import type {
   CreateTopicInput,
   UpdateQuestionInput,
 } from "./schemas";
-import { findQuestionCsvDuplicates, validateQuestionCsv } from "./csv-import";
+import {
+  findQuestionCsvDuplicates,
+  resolveSubjectMappingErrors,
+  validateQuestionCsv,
+} from "./csv-import";
 
 export async function listSubjects() {
   const admin = createAdminClient();
@@ -186,6 +190,34 @@ export async function listAdminQuestionsDetailed(params: {
   if (error || subjErr) throw new ApiError("Failed to load questions", 500, "DB_ERROR");
 
   const rows = questions ?? [];
+    // Generate temporary URLs for private question images.
+  const imageUrlByPath = new Map<string, string>();
+
+  const imagePaths = [
+    ...new Set(
+      rows
+        .map((q) => q.question_image_path)
+        .filter((path): path is string => Boolean(path))
+    ),
+  ];
+
+  const imageResults = await Promise.all(
+    imagePaths.map(async (path) => {
+      const { data, error } = await admin.storage
+        .from("question-media")
+        .createSignedUrl(path, 60 * 60);
+
+      if (error || !data?.signedUrl) return null;
+
+      return { path, url: data.signedUrl };
+    })
+  );
+
+  for (const result of imageResults) {
+    if (result) {
+      imageUrlByPath.set(result.path, result.url);
+    }
+  }
   const subjectCodeById = new Map((subjects ?? []).map((s) => [s.id, s.code]));
   const questionIds = rows.map((q) => q.id);
 
@@ -230,6 +262,9 @@ export async function listAdminQuestionsDetailed(params: {
       topic_id: q.topic_id,
       question_text: q.question_text,
       question_image_path: q.question_image_path,
+      question_image_url: q.question_image_path
+  ? imageUrlByPath.get(q.question_image_path) ?? null
+  : null,
       difficulty: q.difficulty,
       points: Number(q.points),
       status: q.status as "draft" | "published" | "archived",
@@ -535,16 +570,9 @@ export async function importQuestionsFromCsv(
     .select("id, code");
   if (subjError) throw new ApiError("Failed to resolve subjects", 500, "DB_ERROR");
 
-  const subjectMap = new Map(subjects.map((s) => [s.code.toUpperCase(), s.id]));
-  const errors = [...parsed.errors];
-  for (const row of parsed.validRows) {
-    if (!subjectMap.has(row.subjectCode)) {
-      errors.push({
-        rowNumber: row.rowNumber,
-        message: `Kategori ${row.category} belum tersedia (butuh subject ${row.subjectCode})`,
-      });
-    }
-  }
+  const subjectMap = new Map(subjects.map((s) => [s.code.trim().toUpperCase(), s.id]));
+  const subjectErrors = resolveSubjectMappingErrors(parsed.validRows, subjectMap.keys());
+  const errors = [...parsed.errors, ...subjectErrors];
 
   // Strict Mode: reject the entire confirmed import if any validation error exists.
   if (!dryRun && mode === "strict" && errors.length > 0) {
@@ -594,6 +622,7 @@ export async function importQuestionsFromCsv(
       source_number: row.sourceNumber,
       subject_id: subjectMap.get(row.subjectCode),
       question_text: row.questionText,
+      question_image_path: row.questionImagePath,
       question_points: row.subjectCode === "PRACTICAL" ? 0 : (correctOptionWeight ?? 5),
       review_status: row.reviewStatus,
       review_note: row.reviewNote,
