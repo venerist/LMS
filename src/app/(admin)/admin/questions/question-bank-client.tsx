@@ -38,6 +38,13 @@ export type SubjectItem = {
   name: string;
 };
 
+export type PackageTargetItem = {
+  id: string;
+  title: string;
+  status: "draft" | "published" | "archived";
+  questionCount: number;
+};
+
 type TopicItem = {
   id: string;
   subject_id: string;
@@ -144,10 +151,12 @@ export function AdminQuestionBank({
   initialQuestions,
   subjects: initialSubjects,
   totalCount,
+  packages = [],
 }: {
   initialQuestions: AdminQuestionItem[];
   subjects: SubjectItem[];
   totalCount: number;
+  packages?: PackageTargetItem[];
 }) {
   const router = useRouter();
   const [subjects, setSubjects] = useState<SubjectItem[]>(initialSubjects);
@@ -183,6 +192,58 @@ export function AdminQuestionBank({
   const [selectedHistoryId, setSelectedHistoryId] = useState<string | null>(null);
 
   const [bootstrapping, setBootstrapping] = useState(false);
+
+  const [selectedQuestionIds, setSelectedQuestionIds] = useState<string[]>([]);
+  const [targetPackageId, setTargetPackageId] = useState<string>(packages[0]?.id ?? "");
+  const [assigning, setAssigning] = useState(false);
+  const [assignError, setAssignError] = useState<string | null>(null);
+
+  const toggleSelectQuestion = (id: string) => {
+    setSelectedQuestionIds((prev) =>
+      prev.includes(id) ? prev.filter((qId) => qId !== id) : [...prev, id]
+    );
+  };
+
+  const handleAssignToPackage = async (idsToAssign: string[]) => {
+    if (!targetPackageId) {
+      setAssignError("Pilih paket/versi tujuan terlebih dahulu.");
+      return;
+    }
+    if (idsToAssign.length === 0) {
+      setAssignError("Pilih minimal satu soal terlebih dahulu.");
+      return;
+    }
+    setAssigning(true);
+    setAssignError(null);
+    setBannerMessage(null);
+    try {
+      const res = await fetch(
+        `/api/admin/packages/${encodeURIComponent(targetPackageId)}/questions`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ questionIds: idsToAssign }),
+        }
+      );
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(body.error ?? "Gagal memasukkan soal ke paket.");
+      }
+      setSelectedQuestionIds([]);
+      setBannerMessage(
+        `${body.addedCount} soal ditambahkan ke "${body.packageTitle}"` +
+          (body.skippedCount > 0 ? ` (${body.skippedCount} duplikat dilewati)` : "") +
+          `. Total soal paket sekarang: ${body.totalQuestions}.`
+      );
+      router.refresh();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Gagal memasukkan soal ke paket.";
+      setAssignError(msg);
+      if (editingQ) setDrawerError(msg);
+    } finally {
+      setAssigning(false);
+    }
+  };
 
   const loadImportHistory = async () => {
     try {
@@ -693,12 +754,93 @@ export function AdminQuestionBank({
           </div>
         </div>
 
+        {/* Bulk Assign Questions to Target Package/Version */}
+        {packages.length > 0 && (
+          <div className="bg-white border border-indigo-200 rounded-2xl p-4 shadow-2xs flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-xs font-bold text-slate-700">
+                Masukkan ke Paket / Versi Tujuan:
+              </span>
+              <select
+                value={targetPackageId}
+                onChange={(e) => {
+                  setTargetPackageId(e.target.value);
+                  setAssignError(null);
+                }}
+                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 max-w-xs"
+              >
+                {packages.map((pkg) => (
+                  <option key={pkg.id} value={pkg.id}>
+                    {pkg.title} ({pkg.questionCount} soal · {pkg.status})
+                  </option>
+                ))}
+              </select>
+              <span className="text-xs text-slate-500">
+                {selectedQuestionIds.length} soal dipilih
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {selectedQuestionIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedQuestionIds([])}
+                  className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                >
+                  Batal Pilih
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={assigning || selectedQuestionIds.length === 0 || !targetPackageId}
+                onClick={() => void handleAssignToPackage(selectedQuestionIds)}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition disabled:opacity-50"
+              >
+                {assigning
+                  ? "Menambahkan..."
+                  : `+ Masukkan ke Paket (${selectedQuestionIds.length})`}
+              </button>
+            </div>
+            {assignError && (
+              <p className="w-full text-xs font-medium text-rose-700">{assignError}</p>
+            )}
+          </div>
+        )}
+
         {/* Data Table */}
         <div className="bg-white border border-slate-200 rounded-2xl shadow-2xs overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  <th className="py-3 px-3 w-10">
+                    <input
+                      type="checkbox"
+                      aria-label="Pilih semua soal hasil filter"
+                      checked={
+                        filteredQuestions.length > 0 &&
+                        filteredQuestions.every((fq) => selectedQuestionIds.includes(fq.id))
+                      }
+                      onChange={(e) => {
+                        if (e.target.checked) {
+                          setSelectedQuestionIds(
+                            Array.from(
+                              new Set([
+                                ...selectedQuestionIds,
+                                ...filteredQuestions.map((fq) => fq.id),
+                              ])
+                            )
+                          );
+                        } else {
+                          const filteredSet = new Set(filteredQuestions.map((fq) => fq.id));
+                          setSelectedQuestionIds(
+                            selectedQuestionIds.filter((id) => !filteredSet.has(id))
+                          );
+                        }
+                      }}
+                      className="w-4 h-4 rounded border-slate-300 text-indigo-600"
+                    />
+                  </th>
                   <th className="py-3 px-4">Sumber / No</th>
                   <th className="py-3 px-4">Kategori</th>
                   <th className="py-3 px-4">Cuplikan Pertanyaan</th>
@@ -728,6 +870,18 @@ export function AdminQuestionBank({
                         isSelectedRow ? "bg-indigo-50/80" : "hover:bg-slate-50"
                       }`}
                     >
+                      <td
+                        className="py-3.5 px-3"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <input
+                          type="checkbox"
+                          aria-label={`Pilih soal ${q.source_number ?? q.id}`}
+                          checked={selectedQuestionIds.includes(q.id)}
+                          onChange={() => toggleSelectQuestion(q.id)}
+                          className="w-4 h-4 rounded border-slate-300 text-indigo-600"
+                        />
+                      </td>
                       <td className="py-3.5 px-4 font-mono text-xs text-slate-600 whitespace-nowrap">
                         {q.source_file ? `${q.source_file} #${q.source_number ?? "-"}` : q.id.slice(0, 8)}
                       </td>
@@ -795,7 +949,7 @@ export function AdminQuestionBank({
 
                 {filteredQuestions.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="py-10 text-center text-sm text-slate-500">
+                    <td colSpan={7} className="py-10 text-center text-sm text-slate-500">
                       Tidak ada soal yang cocok dengan filter saat ini.
                     </td>
                   </tr>
@@ -1273,6 +1427,35 @@ export function AdminQuestionBank({
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs"
                 />
               </div>
+
+              {!isNewQuestion && packages.length > 0 && (
+                <div className="rounded-xl border border-indigo-100 bg-indigo-50/50 p-4 space-y-2">
+                  <label className="block text-xs font-bold text-indigo-800">
+                    Masukkan Soal Ini ke Paket / Versi Tujuan
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    <select
+                      value={targetPackageId}
+                      onChange={(e) => setTargetPackageId(e.target.value)}
+                      className="flex-1 min-w-48 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold"
+                    >
+                      {packages.map((pkg) => (
+                        <option key={pkg.id} value={pkg.id}>
+                          {pkg.title} ({pkg.questionCount} soal · {pkg.status})
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={assigning || !targetPackageId}
+                      onClick={() => void handleAssignToPackage([editingQ.id])}
+                      className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
+                    >
+                      {assigning ? "Menambahkan..." : "+ Masukkan ke Paket"}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">

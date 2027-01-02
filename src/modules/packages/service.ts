@@ -377,3 +377,175 @@ export async function updatePackage(
 
   return { id: packageId, status: nextStatus, version_id: versionId };
 }
+
+/**
+ * Adds one or more verified & published questions to a specific exam package
+ * without affecting any other package version or creating duplicate links.
+ */
+export async function addQuestionsToPackage(
+  actorUserId: string,
+  packageId: string,
+  questionIds: string[]
+) {
+  const uniqueIds = Array.from(new Set(questionIds));
+  if (uniqueIds.length === 0) {
+    throw new ApiError("Pilih minimal satu soal untuk dimasukkan ke paket", 400, "EMPTY_SELECTION");
+  }
+
+  const admin = createAdminClient();
+  const { data: pkg, error: pkgErr } = await admin
+    .from("exam_packages")
+    .select(
+      "id, title, status, duration_seconds, show_explanation_after_submit, scoring_profile_id"
+    )
+    .eq("id", packageId)
+    .maybeSingle();
+
+  if (pkgErr) throw new ApiError("Failed to load package", 500, "DB_ERROR");
+  if (!pkg) throw new ApiError("Package not found", 404, "NOT_FOUND");
+
+  const [{ data: questions, error: qErr }, { data: subjects, error: sErr }, { data: opts, error: oErr }, { data: keys, error: kErr }] =
+    await Promise.all([
+      admin
+        .from("questions")
+        .select("id, subject_id, status, review_status, question_image_path, source_number")
+        .in("id", uniqueIds),
+      admin.from("subjects").select("id, code"),
+      admin
+        .from("question_options")
+        .select("id, question_id, option_label, option_weight")
+        .in("question_id", uniqueIds),
+      admin
+        .from("question_answer_keys")
+        .select("question_id, correct_option_id")
+        .in("question_id", uniqueIds),
+    ]);
+
+  if (qErr || sErr || oErr || kErr) {
+    throw new ApiError("Failed to validate selected questions", 500, "DB_ERROR");
+  }
+  if ((questions ?? []).length !== uniqueIds.length) {
+    throw new ApiError("Sebagian soal tidak ditemukan di database", 400, "INVALID_QUESTION");
+  }
+
+  const codeById = new Map((subjects ?? []).map((s) => [s.id, s.code]));
+  const optsByQ = new Map<string, Array<{ id: string; option_label: string; option_weight: number | null }>>();
+  for (const o of opts ?? []) {
+    const arr = optsByQ.get(o.question_id) ?? [];
+    arr.push(o);
+    optsByQ.set(o.question_id, arr);
+  }
+  const keyByQ = new Map((keys ?? []).map((k) => [k.question_id, k.correct_option_id]));
+
+  const validationErrors: string[] = [];
+  for (const q of questions ?? []) {
+    const label = q.source_number ?? q.id.slice(0, 8);
+    if (q.status !== "published" || q.review_status !== "TERVERIFIKASI") {
+      validationErrors.push(`${label}: wajib berstatus published & TERVERIFIKASI`);
+      continue;
+    }
+    const cat = codeById.get(q.subject_id) ?? "";
+    const qOpts = optsByQ.get(q.id) ?? [];
+    if (qOpts.length !== 5) {
+      validationErrors.push(`${label}: jumlah opsi harus 5 (ditemukan ${qOpts.length})`);
+      continue;
+    }
+    if (cat === "PRACTICAL") {
+      const invalidWeight = qOpts.some(
+        (o) => o.option_weight === null || o.option_weight === undefined || Number(o.option_weight) < 1 || Number(o.option_weight) > 5
+      );
+      if (invalidWeight) {
+        validationErrors.push(`${label}: bobot TKP A–E harus lengkap (1–5)`);
+      }
+    } else {
+      const correctId = keyByQ.get(q.id);
+      if (!correctId || !qOpts.some((o) => o.id === correctId)) {
+        validationErrors.push(`${label}: kunci jawaban belum valid`);
+      }
+    }
+  }
+
+  if (validationErrors.length > 0) {
+    throw new ApiError(
+      `Validasi soal gagal: ${validationErrors.slice(0, 5).join("; ")}`,
+      400,
+      "QUESTION_NOT_READY"
+    );
+  }
+
+  const { data: existingLinks, error: linkErr } = await admin
+    .from("exam_package_questions")
+    .select("question_id, position")
+    .eq("package_id", packageId)
+    .order("position", { ascending: true });
+
+  if (linkErr) throw new ApiError("Failed to read existing package questions", 500, "DB_ERROR");
+
+  const existingSet = new Set((existingLinks ?? []).map((l) => l.question_id));
+  const maxPosition = (existingLinks ?? []).reduce(
+    (max, row) => Math.max(max, row.position),
+    0
+  );
+
+  const toAdd = uniqueIds.filter((id) => !existingSet.has(id));
+  const skippedCount = uniqueIds.length - toAdd.length;
+
+  if (toAdd.length > 0) {
+    const newRows = toAdd.map((question_id, idx) => ({
+      package_id: packageId,
+      question_id,
+      position: maxPosition + idx + 1,
+    }));
+    const { error: insErr } = await admin.from("exam_package_questions").insert(newRows);
+    if (insErr) {
+      throw new ApiError("Failed to assign questions to package", 500, "DB_ERROR");
+    }
+  }
+
+  const updatedComposition = [
+    ...(existingLinks ?? []),
+    ...toAdd.map((question_id, idx) => ({
+      question_id,
+      position: maxPosition + idx + 1,
+    })),
+  ];
+
+  let versionId: string | null = null;
+  if (pkg.status === "published" && toAdd.length > 0) {
+    const scoringProfileId = pkg.scoring_profile_id ?? (await getBaselineScoringProfileId());
+    const version = await createPackageVersionSnapshot(
+      packageId,
+      pkg.duration_seconds,
+      pkg.show_explanation_after_submit,
+      scoringProfileId,
+      updatedComposition
+    );
+    versionId = version.id;
+    await admin
+      .from("exam_packages")
+      .update({ current_version_id: version.id })
+      .eq("id", packageId);
+  }
+
+  await logAdminAction({
+    actorUserId,
+    action: "package.assign_questions",
+    entityType: "exam_packages",
+    entityId: packageId,
+    metadata: {
+      added_count: toAdd.length,
+      skipped_duplicates: skippedCount,
+      total_questions: updatedComposition.length,
+      version_id: versionId,
+    },
+  });
+
+  return {
+    packageId,
+    packageTitle: pkg.title,
+    addedCount: toAdd.length,
+    skippedCount,
+    totalQuestions: updatedComposition.length,
+    versionId,
+  };
+}
